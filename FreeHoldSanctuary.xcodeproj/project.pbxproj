@@ -1,0 +1,277 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		F5EE000000000000000000A1 /* SanctuaryCore in Frameworks */ = {isa = PBXBuildFile; productRef = F5EE000000000000000000B1 /* SanctuaryCore */; };
+		F5EE000000000000000000A2 /* SanctuaryScreenModels in Frameworks */ = {isa = PBXBuildFile; productRef = F5EE000000000000000000B2 /* SanctuaryScreenModels */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		F5EE00000000000000000011 /* FreeHoldSanctuary.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FreeHoldSanctuary.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		F5EE00000000000000000021 /* Sanctuary */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Sanctuary;
+			sourceTree = "<group>";
+		};
+		F5EE00000000000000000022 /* Config */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Config;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		F5EE00000000000000000031 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F5EE000000000000000000A1 /* SanctuaryCore in Frameworks */,
+				F5EE000000000000000000A2 /* SanctuaryScreenModels in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		F5EE00000000000000000041 = {
+			isa = PBXGroup;
+			children = (
+				F5EE00000000000000000021 /* Sanctuary */,
+				F5EE00000000000000000022 /* Config */,
+				F5EE00000000000000000042 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		F5EE00000000000000000042 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				F5EE00000000000000000011 /* FreeHoldSanctuary.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		F5EE00000000000000000051 /* FreeHoldSanctuary */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F5EE00000000000000000072 /* Build configuration list for PBXNativeTarget "FreeHoldSanctuary" */;
+			buildPhases = (
+				F5EE00000000000000000032 /* Sources */,
+				F5EE00000000000000000031 /* Frameworks */,
+				F5EE00000000000000000033 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				F5EE00000000000000000021 /* Sanctuary */,
+			);
+			name = FreeHoldSanctuary;
+			packageProductDependencies = (
+				F5EE000000000000000000B1 /* SanctuaryCore */,
+				F5EE000000000000000000B2 /* SanctuaryScreenModels */,
+			);
+			productName = FreeHoldSanctuary;
+			productReference = F5EE00000000000000000011 /* FreeHoldSanctuary.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		F5EE00000000000000000061 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2630;
+				LastUpgradeCheck = 2630;
+				TargetAttributes = {
+					F5EE00000000000000000051 = {
+						CreatedOnToolsVersion = 26.3;
+					};
+				};
+			};
+			buildConfigurationList = F5EE00000000000000000071 /* Build configuration list for PBXProject "FreeHoldSanctuary" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = F5EE00000000000000000041;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				F5EE00000000000000000081 /* XCLocalSwiftPackageReference "SanctuaryCore" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = F5EE00000000000000000042 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				F5EE00000000000000000051 /* FreeHoldSanctuary */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		F5EE00000000000000000033 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		F5EE00000000000000000032 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		F5EE00000000000000000091 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		F5EE00000000000000000092 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		F5EE00000000000000000093 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/Debug-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "FreeHold Sanctuary";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connects to your FreeHold server when it is on the same network.";
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Saves the files you download to your photo library.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.tburnett80.FreeHoldSanctuary;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		F5EE00000000000000000094 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "FreeHold Sanctuary";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connects to your FreeHold server when it is on the same network.";
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Saves the files you download to your photo library.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.tburnett80.FreeHoldSanctuary;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		F5EE00000000000000000071 /* Build configuration list for PBXProject "FreeHoldSanctuary" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F5EE00000000000000000091 /* Debug */,
+				F5EE00000000000000000092 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F5EE00000000000000000072 /* Build configuration list for PBXNativeTarget "FreeHoldSanctuary" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F5EE00000000000000000093 /* Debug */,
+				F5EE00000000000000000094 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		F5EE00000000000000000081 /* XCLocalSwiftPackageReference "SanctuaryCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = SanctuaryCore;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		F5EE000000000000000000B1 /* SanctuaryCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SanctuaryCore;
+		};
+		F5EE000000000000000000B2 /* SanctuaryScreenModels */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SanctuaryScreenModels;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = F5EE00000000000000000061 /* Project object */;
+}

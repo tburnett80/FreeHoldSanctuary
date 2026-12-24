@@ -1,0 +1,106 @@
+import Foundation
+
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+public struct OpenIDProviderAccessor: IdentityProviderAccessor {
+    private struct Discovery: Decodable {
+        let issuer: String
+        let authorization_endpoint: URL
+        let token_endpoint: URL
+        let revocation_endpoint: URL?
+        let scopes_supported: [String]?
+    }
+
+    private struct TokenBody: Decodable {
+        let access_token: String
+        let refresh_token: String?
+        let expires_in: Double?
+    }
+
+    private struct ErrorBody: Decodable {
+        let error: String
+    }
+
+    private let http: HTTPClient
+
+    public init(http: HTTPClient) {
+        self.http = http
+    }
+
+    public func provider(at authority: URL) async throws -> IdentityProvider {
+        let page = authority.appending(path: ".well-known/openid-configuration")
+        let (data, status) = try await http.data(for: URLRequest(url: page))
+        guard status == 200,
+            let found = try? JSONDecoder().decode(Discovery.self, from: data),
+            // Required by the standard, so one provider cannot pose as another.
+            Self.withoutTrailingSlash(found.issuer) == Self.withoutTrailingSlash(authority.absoluteString)
+        else {
+            throw SanctuaryError.signInProviderInvalid
+        }
+        return IdentityProvider(
+            issuer: found.issuer,
+            authorizationEndpoint: found.authorization_endpoint,
+            tokenEndpoint: found.token_endpoint,
+            revocationEndpoint: found.revocation_endpoint,
+            offersOfflineAccess: found.scopes_supported?.contains("offline_access") ?? false)
+    }
+
+    public func redeem(
+        code: String, verifier: String, redirect: String, clientID: String, at provider: IdentityProvider
+    ) async throws -> TokenGrant {
+        try await requestTokens(
+            [
+                ("grant_type", "authorization_code"), ("code", code), ("code_verifier", verifier),
+                ("redirect_uri", redirect), ("client_id", clientID),
+            ],
+            at: provider)
+    }
+
+    public func refresh(token: String, clientID: String, at provider: IdentityProvider) async throws -> TokenGrant {
+        try await requestTokens(
+            [("grant_type", "refresh_token"), ("refresh_token", token), ("client_id", clientID)], at: provider)
+    }
+
+    public func revoke(token: String, clientID: String, at provider: IdentityProvider) async throws {
+        guard let endpoint = provider.revocationEndpoint else { return }
+        let (_, status) = try await http.data(for: Self.form(
+            [("token", token), ("token_type_hint", "refresh_token"), ("client_id", clientID)], to: endpoint))
+        guard status == 200 else {
+            throw SanctuaryError.serverFailed(status: status)
+        }
+    }
+
+    private func requestTokens(_ fields: [(String, String)], at provider: IdentityProvider) async throws
+        -> TokenGrant
+    {
+        let (data, status) = try await http.data(for: Self.form(fields, to: provider.tokenEndpoint))
+        guard status == 200 else {
+            if (400..<500).contains(status),
+                (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error == "invalid_grant"
+            {
+                throw SanctuaryError.signInExpired
+            }
+            throw status >= 500 ? SanctuaryError.serverFailed(status: status) : SanctuaryError.signInFailed
+        }
+        guard let body = try? JSONDecoder().decode(TokenBody.self, from: data) else {
+            throw SanctuaryError.signInProviderInvalid
+        }
+        return TokenGrant(
+            accessToken: body.access_token, refreshToken: body.refresh_token, lifetimeSeconds: body.expires_in)
+    }
+
+    private static func form(_ fields: [(String, String)], to endpoint: URL) -> URLRequest {
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data(
+            fields.map { "\($0.0)=\(PercentEncoding.encode($0.1))" }.joined(separator: "&").utf8)
+        return request
+    }
+
+    private static func withoutTrailingSlash(_ address: String) -> String {
+        address.hasSuffix("/") ? String(address.dropLast()) : address
+    }
+}
