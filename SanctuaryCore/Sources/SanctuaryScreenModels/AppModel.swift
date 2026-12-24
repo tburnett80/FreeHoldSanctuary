@@ -1,0 +1,63 @@
+import Foundation
+import Observation
+import SanctuaryCore
+
+/// Decides which screen is shown: signing in, or the user's files.
+@MainActor
+@Observable
+public final class AppModel {
+    /// The server the user is signed in to.
+    public private(set) var server: URL?
+    public private(set) var isWorking = false
+    public private(set) var message: String?
+    public var serverAddress = ""
+
+    private let accounts: any AccountManager
+
+    public init(accounts: any AccountManager) {
+        self.accounts = accounts
+        do {
+            server = try accounts.currentServer()
+        } catch {
+            message = errorText(for: error)
+        }
+    }
+
+    public var canSignIn: Bool {
+        !isWorking && !serverAddress.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    public func signIn() async {
+        guard canSignIn else { return }
+        isWorking = true
+        message = nil
+        defer { isWorking = false }
+        do {
+            server = try await accounts.signIn(to: serverAddress)
+        } catch {
+            message = errorText(for: error)
+        }
+    }
+
+    public func signOut() async {
+        guard let old = server else { return }
+        do {
+            try await accounts.signOut()
+            show(signInTo: old, because: nil)
+        } catch {
+            message = errorText(for: error)
+        }
+    }
+
+    /// Goes back to signing in, with the address already filled in.
+    public func signInExpired() {
+        guard let old = server else { return }
+        show(signInTo: old, because: errorText(for: SanctuaryError.signInExpired))
+    }
+
+    private func show(signInTo old: URL, because reason: String?) {
+        serverAddress = old.absoluteString
+        server = nil
+        message = reason
+    }
+}

@@ -1,0 +1,52 @@
+import Foundation
+import SanctuaryCore
+
+/// What to tell the user. Nil when there is nothing to say, such as when they cancelled.
+public func errorText(for error: any Error) -> String? {
+    if error is CancellationError {
+        return nil
+    }
+    guard let error = error as? SanctuaryError else {
+        return "Something went wrong. Try again."
+    }
+    return switch error {
+    case .signInCancelled:
+        nil
+    case .invalidServerAddress:
+        "That is not a valid server address. It looks like freehold.example.com."
+    case .httpsRequired:
+        "This server or its sign-in page does not use HTTPS, so your data would not be protected on the way."
+    case .unreachable:
+        "Could not reach the server. Check the address and your connection, then try again."
+    case .notAFreeHoldServer:
+        "That address did not answer like a FreeHold server."
+    case .signInProviderInvalid:
+        "The server's sign-in provider is not set up correctly. Ask whoever runs the server."
+    case .signInFailed:
+        "Signing in did not work. Try again."
+    case .signInExpired:
+        "You need to sign in again."
+    case .fileTooLarge(let limit):
+        "This file is larger than the server accepts" + (limit.map { " (\(sizeText($0)))." } ?? ".")
+    case .userLimitReached(let limit):
+        "This file does not fit in your storage" + (limit.map { " (\(sizeText($0)))." } ?? ".")
+    case .serverStorageFull:
+        "The server's storage is full. Ask whoever runs the server."
+    case .uploadDamaged:
+        "The server did not receive the file correctly. Nothing was lost. Try again."
+    case .downloadDamaged:
+        "The downloaded file is not identical to the one you uploaded, so it was not kept."
+    case .fileNotFound:
+        "The server no longer has this file."
+    case .serverFailed(let status):
+        "The server has a problem (\(status)). Try again later."
+    case .deviceStorage:
+        "The file could not be read or saved on this device. Check that there is enough free space."
+    case .secureStorage:
+        "Your sign-in could not be read or saved on this device. Unlock it and try again."
+    }
+}
+
+public func sizeText(_ bytes: Int64) -> String {
+    bytes.formatted(.byteCount(style: .memory))
+}

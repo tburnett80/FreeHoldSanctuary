@@ -1,0 +1,153 @@
+import Foundation
+
+@testable import SanctuaryCore
+
+/// A value that tests can share between threads.
+final class Shared<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Value
+
+    init(_ value: Value) { stored = value }
+
+    var value: Value {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+
+    func change(_ work: (inout Value) -> Void) { lock.withLock { work(&stored) } }
+}
+
+enum Sample {
+    static let server = URL(string: "https://freehold.test")!
+    static let authority = URL(string: "https://id.test/realms/freehold")!
+    static let now = Date(timeIntervalSince1970: 1_800_000_000)
+    static let connection = ServerConnection(server: server, authority: authority, clientID: "app")
+    static let provider = IdentityProvider(
+        issuer: "https://id.test/realms/freehold",
+        authorizationEndpoint: URL(string: "https://id.test/auth")!,
+        tokenEndpoint: URL(string: "https://id.test/token")!,
+        revocationEndpoint: URL(string: "https://id.test/revoke")!,
+        offersOfflineAccess: true)
+
+    static func account(expiresIn seconds: Double = 600, refreshToken: String? = "refresh-1") -> Account {
+        Account(
+            connection: connection,
+            tokens: Tokens(
+                accessToken: "access-1", refreshToken: refreshToken, expiresAt: now.addingTimeInterval(seconds)))
+    }
+
+    static func remoteFile(_ content: Data = Data("hello".utf8), id: UUID = UUID(), name: String = "a.txt")
+        -> RemoteFile
+    {
+        RemoteFile(
+            id: id, name: name, contentType: "text/plain", sizeBytes: Int64(content.count),
+            sha256: content.testSha256, uploadedAt: now)
+    }
+}
+
+final class FakeAccounts: AccountAccessor {
+    let account: Shared<Account?>
+    let loadError = Shared<SanctuaryError?>(nil)
+
+    init(_ account: Account? = nil) { self.account = Shared(account) }
+
+    func load() throws -> Account? {
+        if let error = loadError.value { throw error }
+        return account.value
+    }
+    func save(_ account: Account) { self.account.value = account }
+    func delete() { account.value = nil }
+}
+
+final class FakeProviders: IdentityProviderAccessor {
+    let provider = Shared(Sample.provider)
+    let grant = Shared<Result<TokenGrant, SanctuaryError>>(
+        .success(TokenGrant(accessToken: "access-2", refreshToken: "refresh-2", lifetimeSeconds: 300)))
+    let calls = Shared<[String]>([])
+    let revokeError = Shared<SanctuaryError?>(nil)
+    /// Runs while a refresh is under way.
+    let duringRefresh = Shared<@Sendable () async -> Void>({})
+
+    func provider(at authority: URL) async throws -> IdentityProvider { provider.value }
+
+    func redeem(
+        code: String, verifier: String, redirect: String, clientID: String, at provider: IdentityProvider
+    ) async throws -> TokenGrant {
+        calls.change { $0.append("redeem \(code) \(redirect) \(clientID)") }
+        return try grant.value.get()
+    }
+
+    func refresh(token: String, clientID: String, at provider: IdentityProvider) async throws -> TokenGrant {
+        calls.change { $0.append("refresh \(token)") }
+        await duringRefresh.value()
+        return try grant.value.get()
+    }
+
+    func revoke(token: String, clientID: String, at provider: IdentityProvider) async throws {
+        calls.change { $0.append("revoke \(token)") }
+        if let error = revokeError.value { throw error }
+    }
+}
+
+struct FakeServers: ServerConnectionAccessor {
+    var authority = Sample.authority
+    func connection(to server: URL) async throws -> ServerConnection {
+        ServerConnection(server: server, authority: authority, clientID: "app")
+    }
+}
+
+/// Plays the user, who signs in and is sent back to the app.
+struct FakePage: SignInPageAccessor {
+    var answer: @Sendable (URL) throws -> URL = { page in
+        let state = URLComponents(url: page, resolvingAgainstBaseURL: false)!.queryItems!
+            .first { $0.name == "state" }!.value!
+        return URL(string: "freehold://signin?code=the-code&state=\(state)")!
+    }
+    func signIn(at page: URL, callbackScheme: String) async throws -> URL { try answer(page) }
+}
+
+final class FakeRemoteFiles: RemoteFileAccessor {
+    let pages = Shared<[RemoteFilePage]>([])
+    let asked = Shared<[UUID?]>([])
+    let uploadAnswer = Shared<@Sendable (FileToUpload, FileChecksum) throws -> RemoteFile>({ file, checksum in
+        RemoteFile(
+            id: file.id, name: file.name, contentType: file.contentType, sizeBytes: checksum.sizeBytes,
+            sha256: checksum.sha256, uploadedAt: Sample.now)
+    })
+    let content = Shared<Result<Data, SanctuaryError>>(.success(Data()))
+
+    func upload(
+        _ file: FileToUpload, checksum: FileChecksum, to server: URL, accessToken: String,
+        progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> RemoteFile {
+        try uploadAnswer.value(file, checksum)
+    }
+
+    func list(after: UUID?, on server: URL, accessToken: String) async throws -> RemoteFilePage {
+        asked.change { $0.append(after) }
+        return pages.value[asked.value.count - 1]
+    }
+
+    func download(id: UUID, from server: URL, accessToken: String, to destination: URL) async throws {
+        try content.value.get().write(to: destination)
+    }
+}
+
+struct FakeAccess: AccessTokenEngine {
+    func access() async throws -> Access { Access(server: Sample.server, accessToken: "access-1") }
+    func tokens(from grant: TokenGrant, replacing old: Tokens?) -> Tokens {
+        Tokens(accessToken: grant.accessToken, refreshToken: grant.refreshToken, expiresAt: Sample.now)
+    }
+}
+
+/// A temporary folder that is removed with the test.
+final class TemporaryFolder: Sendable {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("sanctuary-\(UUID().uuidString)")
+    deinit { try? FileManager.default.removeItem(at: url) }
+
+    var fileCount: Int {
+        (FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey])?
+            .compactMap { $0 as? URL }
+            .filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }.count) ?? 0
+    }
+}

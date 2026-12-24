@@ -1,0 +1,32 @@
+# The FreeHold server that the integration tests use. Test data only, kept in memory.
+#
+# Start the server's own test services first, from the FreeHold repository. They provide the database, the sign-in
+# provider and the network:
+#   docker compose -f compose.test.yaml up -d --wait
+#
+# Then, here:
+#   docker compose -f compose.test.yaml up -d
+#
+# The image must already exist. Nothing here builds or pulls it. From the FreeHold repository:
+#   docker build -t freehold:local .
+name: sanctuary-test
+
+services:
+  freehold:
+    image: freehold:local
+    pull_policy: never
+    environment:
+      # Lets the test provider use plain HTTP.
+      ASPNETCORE_ENVIRONMENT: Development
+      Authentication__Authority: http://keycloak:8080/realms/freehold
+      Authentication__Audience: freehold-api
+      Authentication__ClientId: freehold-app
+      ConnectionStrings__FreeHold: Host=postgres;Database=freehold;Username=freehold_server;Password=local-test-only
+      Storage__MaxFileBytes: "4000000"
+      Storage__MinFreeBytes: "0"
+    tmpfs: /data:uid=1654,gid=1654
+    networks: [freehold-test]
+
+networks:
+  freehold-test:
+    external: true
