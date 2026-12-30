@@ -219,6 +219,7 @@ final class FakeServer: RemoteFileAccessor {
 final class FakeNetwork: NetworkAccessor {
     let expensive = Shared(false)
     func isExpensive() async -> Bool { expensive.value }
+    func updates() -> AsyncStream<Connection> { AsyncStream { $0.finish() } }
 }
 
 struct FakeTokens: AccessTokenEngine {
@@ -863,6 +864,142 @@ struct RetryTests {
     }
 }
 
+struct UndoneEditTests {
+    /// A photo and a Live Photo, both edited after the originals were backed up, then backed up again.
+    private func edited(encrypts: Bool = false) async throws -> PhotoWorld {
+        var world = PhotoWorld()
+        world.encrypts = encrypts
+        world.photos.take("a", at: 2)
+        world.photos.take("live", at: 1, live: true)
+        world.photos.edit("a")
+        world.photos.edit("live")
+        _ = try await world.run()
+        return world
+    }
+
+    private func edits(_ world: PhotoWorld) -> [String] {
+        let vault = try! world.vaults.current()
+        return world.server.stored.value.map(\.file).map(vault.reveal).filter { $0.editOf != nil }.map(\.name).sorted()
+    }
+
+    @Test(arguments: [false, true])
+    func run_EditUndone_MovesTheEditedVersionsToRecentlyDeleted(encrypts: Bool) async throws {
+        let world = try await edited(encrypts: encrypts)
+        #expect(edits(world).count == 3)
+        world.photos.revert("live")
+
+        let (_, status) = try await world.run()
+
+        #expect(edits(world) == ["first a.heic"] && status.backedUp == 2)
+        _ = try await world.run()
+        #expect(edits(world) == ["first a.heic"])
+    }
+
+    @Test func run_EditUndoneThenMadeAgain_SendsItAgain() async throws {
+        let world = try await edited()
+        world.photos.revert("a")
+        _ = try await world.run()
+        world.photos.edit("a")
+
+        _ = try await world.run()
+
+        #expect(edits(world).count == 3)
+    }
+
+    @Test func run_ItemGoneNotSelectedOrStillAdjusted_KeepsTheEdit() async throws {
+        let world = try await edited()
+        let library = world.photos.library.value
+        // Not allowed under Limited Access, or removed: either way it is not in the list.
+        world.photos.library.value = []
+        _ = try await world.run()
+        #expect(edits(world).count == 3)
+
+        // Shown edited although the edited version cannot be had.
+        world.photos.library.value = library.map { item in
+            PhotoItem(
+                id: item.id, takenAt: item.takenAt, changedAt: Date(timeIntervalSince1970: 5),
+                resources: item.resources.filter { $0.kind.original == nil }, hasAdjustments: true)
+        }
+        _ = try await world.run()
+
+        #expect(edits(world).count == 3)
+    }
+
+    @Test func run_EditMadeElsewhere_IsKept() async throws {
+        let world = try await edited()
+        // The same photo on a device that never had the edit.
+        let other = PhotoWorld()
+        other.photos.take("a", at: 2)
+        other.server.stored.value = world.server.stored.value
+
+        _ = try await other.run()
+
+        #expect(other.server.stored.value.filter { $0.file.editOf != nil }.count == 3)
+    }
+
+    @Test func run_ACopyStillHoldsTheEdit_IsKept() async throws {
+        let world = try await edited()
+        let copy = world.photos.library.value.first { $0.id == "a" }!
+        for resource in copy.resources {
+            world.photos.contents.change {
+                $0["copy \(resource.kind.rawValue)"] = $0["a \(resource.kind.rawValue)"]
+            }
+        }
+        world.photos.library.change {
+            $0.append(
+                PhotoItem(id: "copy", takenAt: copy.takenAt, changedAt: copy.changedAt, resources: copy.resources))
+        }
+        _ = try await world.run()
+        world.photos.revert("a")
+
+        _ = try await world.run()
+
+        #expect(edits(world).count == 3)
+    }
+
+    @Test func run_RestoredThenReverted_MovesTheEditedVersion() async throws {
+        let world = try await edited()
+        let vault = try world.vaults.current()
+        let items = BackedUpItem.grouping(world.server.stored.value.map(\.file).map(vault.reveal))
+        world.photos.library.value = []
+        _ = try await world.restores.restore(items) { _ in }
+        let restored = world.photos.library.value.first { $0.resources.count == 2 && !$0.isVideo }!
+        world.photos.revert(restored.id)
+
+        _ = try await world.run()
+
+        #expect(edits(world).count == 2)
+    }
+
+    @Test func run_EditUndone_ReplacesTheOriginalsPicture() async throws {
+        let world = PhotoWorld()
+        world.server.keepsThumbnails.value = true
+        world.photos.take("a", at: 1)
+        world.photos.edit("a")
+        _ = try await world.run()
+        let original = world.server.stored.value.first { $0.file.editOf == nil }!.file
+        // Never drawn from an edited item.
+        #expect(world.server.pictures.value[original.id] == nil)
+        world.photos.revert("a")
+
+        _ = try await world.run()
+
+        #expect(world.server.pictures.value[original.id] != nil)
+        #expect(world.thumbnails.load(FileChecksum(sizeBytes: original.sizeBytes, sha256: original.sha256)) != nil)
+    }
+
+    @Test func run_WiFiOnlyOnMobileData_WaitsWithoutAskingTheServer() async throws {
+        let world = PhotoWorld()
+        world.photos.take("a", at: 1)
+        world.network.expensive.value = true
+        world.server.passing.value = [.unreachable]
+
+        let (outcome, _) = try await world.run(BackupSettings(isOn: true, wifiOnly: true))
+
+        #expect(outcome == .waitingForWiFi && world.server.passing.value.count == 1)
+    }
+}
+
 struct PhotoDeviceTests {
     /// Two photos and a Live Photo, all backed up.
     private func backedUp() async throws -> (PhotoWorld, [BackedUpItem]) {
@@ -1379,5 +1516,18 @@ private struct FullDisk: LocalFileAccessor {
     func folders_AreTheServers(folders: [String]?) async throws {
         world.server.folderList.value = folders
         #expect(try await world.picking.folders() == folders)
+    }
+}
+
+extension FakePhotos {
+    /// Undoes an item's edit, as "Revert" in Photos does.
+    func revert(_ id: String) {
+        library.change { library in
+            let at = library.firstIndex { $0.id == id }!
+            let item = library[at]
+            library[at] = PhotoItem(
+                id: id, takenAt: item.takenAt, changedAt: Date(timeIntervalSince1970: 5000),
+                resources: item.resources.filter { $0.kind.original == nil })
+        }
     }
 }

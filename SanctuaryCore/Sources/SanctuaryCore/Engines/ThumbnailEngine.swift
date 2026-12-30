@@ -36,7 +36,7 @@ public struct DefaultThumbnailEngine: ThumbnailEngine {
         guard let vault = try? vaults.current() else { return false }
         let checksum = vault.mark(of: file)
         var picture = cache.load(checksum)
-        if picture == nil, let id, let made = await photos.thumbnail(ofItem: id) {
+        if picture == nil, let id, await shows(file, ofItem: id), let made = await photos.thumbnail(ofItem: id) {
             cache.save(made, for: checksum)
             picture = made
         }
@@ -54,5 +54,11 @@ public struct DefaultThumbnailEngine: ThumbnailEngine {
         } catch {
             return false
         }
+    }
+
+    /// Whether Photos draws the item as this file is. An original under an edit is not drawn that way.
+    private func shows(_ file: RemoteFile, ofItem id: String) async -> Bool {
+        if file.editOf != nil { return true }
+        return (try? await photos.items(ids: [id]))?.first?.hasAdjustments != true
     }
 }

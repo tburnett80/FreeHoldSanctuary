@@ -176,7 +176,10 @@ public struct HTTPRemoteFileAccessor: RemoteFileAccessor {
         if let after {
             address.append(queryItems: [URLQueryItem(name: "after", value: after.uuidString)])
         }
-        let (data, status) = try await http.data(for: Self.request(address, accessToken))
+        var request = Self.request(address, accessToken)
+        // An answer this short is soon there, so a server that cannot be reached is soon known.
+        request.timeoutInterval = 15
+        let (data, status) = try await http.data(for: request)
         guard status == 200 else {
             throw Self.error(status, data)
         }

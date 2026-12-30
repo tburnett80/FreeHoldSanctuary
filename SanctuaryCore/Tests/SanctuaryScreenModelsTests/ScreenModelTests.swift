@@ -37,6 +37,9 @@ private final class FakeAccountManager: AccountManager {
         return try answer.get()
     }
     func signOut() async throws { signOuts += 1 }
+    nonisolated(unsafe) var settingUp = false
+    nonisolated func isSettingUp() -> Bool { settingUp }
+    nonisolated func finishSetup() { settingUp = false }
 }
 
 @MainActor

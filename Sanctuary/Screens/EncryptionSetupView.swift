@@ -9,6 +9,9 @@ struct EncryptionSetupView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if app.isSettingUp {
+                    header
+                }
                 switch model.status {
                 case .undecided:
                     if let key = model.newKey {
@@ -36,10 +39,31 @@ struct EncryptionSetupView: View {
                     }
                 }
             }
-            .navigationTitle(model.status == .needsKey ? "Your key" : "Encryption")
+            .navigationTitle(app.isSettingUp ? "Setup" : model.status == .needsKey ? "Your key" : "Encryption")
             .disabled(model.isWorking)
         }
         .task { await model.load() }
+    }
+
+    private var header: some View {
+        switch model.status {
+        case .undecided:
+            SetupStepHeader(
+                step: 2, title: "Protect your backup",
+                why: "Decide whether what you back up is encrypted, so that only you can read it.")
+        case .needsKey:
+            SetupStepHeader(
+                step: 2, title: "Add your key",
+                why: "This account is encrypted, so this iPhone needs its key to read and add to the backup.")
+        default:
+            model.isRefused
+                ? SetupStepHeader(
+                    step: 2, title: "Waiting for approval",
+                    why: "Whoever runs the server has to let your account in before anything can be backed up.")
+                : SetupStepHeader(
+                    step: 2, title: "Protect your backup",
+                    why: "Checking with the server how your account is set up.")
+        }
     }
 
     @ViewBuilder private var choosing: some View {

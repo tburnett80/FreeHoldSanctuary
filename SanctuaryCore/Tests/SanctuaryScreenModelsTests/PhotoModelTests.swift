@@ -85,6 +85,12 @@ private final class FakeSettings: BackupSettingsAccessor {
     func save(_ settings: BackupSettings) { saved.value = settings }
 }
 
+private final class FakeConnection: NetworkAccessor {
+    let stream = AsyncStream<Connection>.makeStream()
+    func isExpensive() async -> Bool { false }
+    func updates() -> AsyncStream<Connection> { stream.stream }
+}
+
 @MainActor
 private struct Setup {
     let backup = FakePhotoBackup()
@@ -92,19 +98,76 @@ private struct Setup {
     let settings: FakeSettings
     let signedOut = Box(false)
     let model: PhotoBackupModel
+    let connection = FakeConnection()
 
-    init(on: Bool = false) {
+    init(on: Bool = false, retryAfter: Duration = .seconds(3600)) {
         settings = FakeSettings(BackupSettings(isOn: on))
         model = PhotoBackupModel(
-            backup: backup, photos: photos, settings: settings, now: { Date(timeIntervalSince1970: 50) }
+            backup: backup, photos: photos, settings: settings, network: connection, retryAfter: retryAfter,
+            now: { Date(timeIntervalSince1970: 50) }
         ) { [signedOut] in
             signedOut.value = true
         }
     }
 }
 
+/// Waits for something that another task is about to do.
+@MainActor
+private func soon(_ isTrue: () -> Bool) async -> Bool {
+    for _ in 0..<500 where !isTrue() {
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+    return isTrue()
+}
+
 @MainActor
 struct PhotoBackupModelTests {
+    @Test func watchConnection_WiFiReturns_CarriesOnByItself() async {
+        let setup = Setup(on: true)
+        setup.backup.result.value = .success(.waitingForWiFi)
+        let watching = Task { await setup.model.watchConnection() }
+        defer { watching.cancel() }
+        setup.connection.stream.continuation.yield(.metered)
+        #expect(await soon { setup.model.isHeldBack })
+        setup.model.resume()
+        await setup.model.finished()
+        #expect(setup.model.state == .waitingForWiFi)
+
+        setup.backup.result.value = .success(.finished)
+        setup.connection.stream.continuation.yield(.none)
+        #expect(await soon { setup.model.isOffline })
+        #expect(setup.model.state == .waitingForWiFi)
+        setup.connection.stream.continuation.yield(.unmetered)
+
+        #expect(await soon { setup.model.state == .upToDate })
+        #expect(!setup.model.isHeldBack)
+    }
+
+    @Test func watchConnection_UserPaused_StaysPaused() async {
+        let setup = Setup(on: true)
+        let watching = Task { await setup.model.watchConnection() }
+        defer { watching.cancel() }
+        setup.model.resume()
+        setup.model.pause()
+        setup.connection.stream.continuation.yield(.none)
+        setup.connection.stream.continuation.yield(.unmetered)
+        #expect(await soon { setup.model.connection == .unmetered })
+        #expect(setup.model.state == .paused)
+    }
+
+    @Test func run_ServerCannotBeReached_IsSaidWithoutAnAlertAndTriedAgain() async {
+        let setup = Setup(on: true, retryAfter: .milliseconds(20))
+        setup.backup.result.value = .failure(.unreachable)
+        setup.model.resume()
+        await setup.model.finished()
+        #expect(setup.model.state == .stopped && setup.model.isUnreachable && setup.model.message == nil)
+
+        setup.backup.result.value = .success(.finished)
+
+        #expect(await soon { setup.model.state == .upToDate })
+        #expect(!setup.model.isUnreachable)
+    }
+
     @Test func turnOn_WithAccess_SavesItAndRuns() async {
         let setup = Setup()
         #expect(setup.model.state == .off)

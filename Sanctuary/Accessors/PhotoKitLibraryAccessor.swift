@@ -37,7 +37,8 @@ struct PhotoKitLibraryAccessor: PhotoLibraryAccessor {
                         id: asset.localIdentifier, takenAt: asset.creationDate, changedAt: asset.modificationDate,
                         resources: resources,
                         // An edit and a RAW file are further resources. A burst stands for shots not listed here.
-                        hasUnsavedParts: resources.count + notes != all.count || asset.representsBurst))
+                        hasUnsavedParts: resources.count + notes != all.count || asset.representsBurst,
+                        hasAdjustments: asset.hasAdjustments))
             }
         }
         return items

@@ -43,10 +43,14 @@ public struct PhotoItem: Identifiable, Equatable, Sendable {
     /// Whether the library holds more than what is in `resources`, such as a RAW file or the other shots of a burst.
     /// None of that is backed up.
     public let hasUnsavedParts: Bool
+    /// Whether the item is shown edited. False for one never edited, or whose edit was undone.
+    public let hasAdjustments: Bool
 
     public init(
-        id: String, takenAt: Date?, changedAt: Date?, resources: [PhotoResource], hasUnsavedParts: Bool = false
+        id: String, takenAt: Date?, changedAt: Date?, resources: [PhotoResource], hasUnsavedParts: Bool = false,
+        hasAdjustments: Bool? = nil
     ) {
+        self.hasAdjustments = hasAdjustments ?? resources.contains { $0.kind.original != nil }
         self.id = id
         self.takenAt = takenAt
         self.changedAt = changedAt
@@ -59,6 +63,13 @@ public struct PhotoItem: Identifiable, Equatable, Sendable {
     /// Names a resource as it is now, so an item that changed is read again.
     func key(of resource: PhotoResource) -> String {
         "\(id)|\(changedAt?.timeIntervalSince1970 ?? 0)|\(resource.kind.rawValue)"
+    }
+
+    /// The item and kind a key was made for, at whatever time.
+    static func parts(ofKey key: String) -> (id: String, kind: PhotoResource.Kind)? {
+        let parts = key.split(separator: "|")
+        guard parts.count == 3, let kind = PhotoResource.Kind(rawValue: String(parts[2])) else { return nil }
+        return (String(parts[0]), kind)
     }
 }
 
@@ -292,6 +303,11 @@ public struct BackedUpItem: Identifiable, Equatable, Sendable {
     /// The newest edited version of one of the files.
     public func edit(of file: RemoteFile) -> RemoteFile? {
         files.filter { $0.editOf == file.id }.max { $0.uploadedAt < $1.uploadedAt }
+    }
+
+    /// Which file the item's picture is of.
+    public var shownVersion: String {
+        files.first.map { (edit(of: $0) ?? $0).id.uuidString } ?? ""
     }
 
     public var takenAt: Date? { files.first?.takenAt }

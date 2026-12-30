@@ -11,6 +11,10 @@ public final class AppModel {
     public private(set) var isWorking = false
     public private(set) var message: String?
     public var serverAddress = ""
+    /// Whether the first-run setup is being gone through.
+    public private(set) var isSettingUp = false
+    /// Set when a sign-in ran out: signing in again is not setup.
+    public private(set) var isSigningInAgain = false
 
     private let accounts: any AccountManager
 
@@ -18,6 +22,7 @@ public final class AppModel {
         self.accounts = accounts
         do {
             server = try accounts.currentServer()
+            isSettingUp = accounts.isSettingUp()
         } catch {
             message = errorText(for: error)
         }
@@ -38,7 +43,10 @@ public final class AppModel {
         message = nil
         defer { isWorking = false }
         do {
-            server = try await accounts.signIn(to: serverAddress)
+            let signedIn = try await accounts.signIn(to: serverAddress)
+            isSettingUp = accounts.isSettingUp()
+            isSigningInAgain = false
+            server = signedIn
         } catch {
             message = errorText(for: error)
         }
@@ -48,15 +56,23 @@ public final class AppModel {
         guard let old = server else { return }
         do {
             try await accounts.signOut()
+            isSettingUp = false
+            isSigningInAgain = false
             show(signInTo: old, because: nil)
         } catch {
             message = errorText(for: error)
         }
     }
 
+    public func finishSetup() {
+        accounts.finishSetup()
+        isSettingUp = false
+    }
+
     /// Goes back to signing in, with the address already filled in.
     public func signInExpired() {
         guard let old = server else { return }
+        isSigningInAgain = true
         show(signInTo: old, because: errorText(for: SanctuaryError.signInExpired))
     }
 

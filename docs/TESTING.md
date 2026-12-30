@@ -13,6 +13,10 @@ Read when writing, running or reviewing tests.
 
 It cannot compile the app target, or test the views, Keychain, sign-in sheet or photo picker. That takes Xcode and an iPhone. Keep that code thin.
 
+## CI
+
+GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request and push to `main`: the package tests and a simulator build of the app on macOS, and `./scripts/test.sh --unit`, with the coverage gate, on Linux. No integration tests, signing or publishing.
+
 ## Integration tests
 
 Start the services first. In the FreeHold repository:
@@ -63,4 +67,7 @@ Check these by hand after changing the app target. For sync, with made-up contac
 13. With a server that can continue uploads, back up a large video, turn Wi-Fi off half way, turn it on again and choose Try again: progress carries on from about where it was. Repeat, closing the app instead.
 14. In Library, back up one photo with "+", find it under the month it was taken, then use "Save or share a copy" on a Live Photo. In Settings, check the server and name, change "Wi-Fi only", and sign out.
 15. With "Wi-Fi only" on and Wi-Fi off, try "+", Restore and "Save or share a copy": "+" waits and goes on when Wi-Fi returns, and the others say why.
-16. With limited photo access, add a photo that is not allowed with "+": it asks, and uploads nothing until the photo is chosen. Cancel once. Add it again after it was backed up: one copy, under its original name.
+16. Sign in on a new installation: Setup counts three steps, and closing the app returns to the step left. Sign out and in again: Setup again.
+17. Back up a photo, edit it in Photos, back up, revert it and back up: the Library shows the original, and the edit is in Recently deleted.
+18. With "Wi-Fi only" on, turn Wi-Fi off during a backup and on again: it says it waits for Wi-Fi at once and carries on by itself.
+19. With limited photo access, add a photo that is not allowed with "+": it asks, and uploads nothing until the photo is chosen. Cancel once. Add it again after it was backed up: one copy, under its original name.

@@ -30,11 +30,16 @@ struct MainView: View {
     }
 
     var body: some View {
-        if encryption.isReady {
-            tabs
-        } else {
-            EncryptionSetupView(model: encryption, app: setup.app)
+        Group {
+            if !encryption.isReady {
+                EncryptionSetupView(model: encryption, app: setup.app)
+            } else if setup.app.isSettingUp {
+                ChooseBackupView(app: setup.app, backup: backup, contacts: contacts, events: events)
+            } else {
+                tabs
+            }
         }
+        .task { await backup.watchConnection() }
     }
 
     private func endLastSend() {

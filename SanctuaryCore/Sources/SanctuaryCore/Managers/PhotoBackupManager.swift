@@ -91,6 +91,10 @@ public struct DefaultPhotoBackupManager: PhotoBackupManager {
         guard [.limited, .full].contains(photos.access()) else {
             throw SanctuaryError.photoAccessDenied
         }
+        // Said at once, rather than after trying for a server that mobile data does not reach.
+        if settings.wifiOnly, await network.isExpensive() {
+            return .waitingForWiFi
+        }
         let vault = try vaults.current()
         let waiting: @Sendable (Int) -> Void = { report(.waiting(seconds: $0)) }
         let (live, binned) = try await retries.perform(onWait: waiting) {
@@ -109,7 +113,8 @@ public struct DefaultPhotoBackupManager: PhotoBackupManager {
             excluded: Set(removed).union(removed.map(vault.mark)).union(deleted).subtracting(onServer.keys),
             binned: Set(binned.map(\.id)), started: try uploadIds.load(), vault: vault)
         let refused = retryRefused ? [:] : try refused.load()
-        let items = try await photos.items()
+        let library = try await photos.items()
+        let items = library
             .filter { settings.includesVideos || !$0.isVideo }
             // Deleted from the server by the user, so not part of what is to be backed up.
             .filter { item in
@@ -155,8 +160,64 @@ public struct DefaultPhotoBackupManager: PhotoBackupManager {
                 }
             }
         }
+        try await removeUndoneEdits(of: items, among: library, live: live, &known)
         try await shareMissingThumbnails(of: items, settings, known)
         return .finished
+    }
+
+    /// Moves to Recently deleted the edited versions of items whose edit was undone here. Only for an item that is
+    /// here and shown unedited, and only a version this device has seen on that very item, so one made elsewhere stays.
+    private func removeUndoneEdits(
+        of items: [PhotoItem], among library: [PhotoItem], live: [RemoteFile], _ known: inout Known
+    ) async throws {
+        let edits = Dictionary(grouping: live.filter { $0.editOf != nil }, by: { $0.editOf! })
+        guard !edits.isEmpty else { return }
+        // Every edited version each item has had, going by what was read from it before.
+        var had: [String: Set<FileChecksum>] = [:]
+        for (key, checksum) in known.originals {
+            if let part = PhotoItem.parts(ofKey: key), part.kind.original != nil {
+                had[part.id, default: []].insert(known.vault.mark(checksum))
+            }
+        }
+        // What some item still holds, such as a copy of the one that was reverted.
+        var held: Set<FileChecksum> = []
+        for item in library {
+            for resource in item.resources where resource.kind.original != nil {
+                if let checksum = known.originals[item.key(of: resource)] {
+                    held.insert(known.vault.mark(checksum))
+                }
+            }
+        }
+        for item in items where !item.hasAdjustments && !item.hasUnsavedParts {
+            guard let seen = had[item.id], item.resources.allSatisfy({ $0.kind.original == nil }) else { continue }
+            for resource in item.resources {
+                guard let checksum = known.originals[item.key(of: resource)], let stored = known[original: checksum]
+                else { continue }
+                let undone = (edits[stored.id] ?? []).filter {
+                    let mark = known.vault.mark(of: $0)
+                    return seen.contains(mark) && !held.contains(mark)
+                }
+                guard !undone.isEmpty else { continue }
+                try Task.checkCancellation()
+                // The original's picture may have been taken while it was edited. Done first, so that a run cut
+                // short does it again.
+                if let picture = await photos.thumbnail(ofItem: item.id) {
+                    thumbnails.save(picture, for: known.vault.mark(checksum))
+                    if stored.hasThumbnail == true {
+                        let access = try await accessTokens.access()
+                        try await remoteFiles.deleteThumbnail(
+                            of: stored.id, on: access.server, accessToken: access.accessToken)
+                        known.onServer[known.vault.mark(checksum)]?.hasThumbnail = false
+                    }
+                }
+                for edit in undone {
+                    let access = try await accessTokens.access()
+                    try await remoteFiles.delete(id: edit.id, from: access.server, accessToken: access.accessToken)
+                    // No longer a file to give a picture to.
+                    known.onServer[known.vault.mark(of: edit)] = nil
+                }
+            }
+        }
     }
 
     /// For files backed up before the server kept thumbnails, or whose thumbnail did not get through.
@@ -266,7 +327,10 @@ public struct DefaultPhotoBackupManager: PhotoBackupManager {
             let checksum = try await checksums.checksum(of: copy)
             try cache.save(checksum, for: key)
             known.originals[key] = checksum
-            await keepThumbnail(of: item, as: checksum)
+            // Photos draws an edited item as edited, which is no picture of the original.
+            if resource.kind.original != nil || !item.hasAdjustments {
+                await keepThumbnail(of: item, as: checksum)
+            }
             if let stored = known[original: checksum] {
                 group = group ?? stored.groupID
                 continue

@@ -7,6 +7,7 @@ import Testing
     private let accounts = FakeAccounts()
     private let providers = FakeProviders()
     private let keys = FakeKeys()
+    private let setup = FakeSetup()
 
     private func manager(servers: FakeServers = FakeServers(), page: FakePage = FakePage())
         -> DefaultAccountManager
@@ -18,7 +19,8 @@ import Testing
             accessTokens: DefaultAccessTokenEngine(
                 accounts: accounts, providers: providers, addresses: addresses, now: { Sample.now }),
             keys: keys,
-            syncStates: DiskSyncStateAccessor(folder: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)))
+            syncStates: DiskSyncStateAccessor(folder: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)),
+            setup: setup)
     }
 
     @Test func signIn_Succeeds_RemembersTheAccount() async throws {
@@ -34,6 +36,20 @@ import Testing
                         expiresAt: Sample.now.addingTimeInterval(300))))
         #expect(try manager().currentServer() == Sample.server)
         #expect(try manager().currentUser() == nil)
+    }
+
+    @Test func signIn_New_StartsSetupAndFinishingEndsIt() async throws {
+        #expect(!manager().isSettingUp())
+        _ = try await manager().signIn(to: "freehold.test")
+        #expect(manager().isSettingUp())
+        manager().finishSetup()
+        #expect(!manager().isSettingUp())
+    }
+
+    @Test func signOut_DuringSetup_EndsIt() async throws {
+        _ = try await manager().signIn(to: "freehold.test")
+        try await manager().signOut()
+        #expect(!manager().isSettingUp())
     }
 
     @Test func signIn_Cancelled_ChangesNothing() async {
