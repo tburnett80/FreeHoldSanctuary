@@ -1,0 +1,170 @@
+import Foundation
+
+/// What the server's items have to do with the photo library on this device.
+public protocol PhotoDeviceManager: Sendable {
+    func presence(of items: [BackedUpItem]) async throws -> DevicePresence
+    /// A small picture of an item: one kept earlier, one made on the device, or the one the server has. Nil when there
+    /// is none to be had.
+    func thumbnail(of item: BackedUpItem, onDeviceAs id: String?) async -> Data?
+    /// Reads the originals of these items again and asks the server what it holds now. Removes nothing.
+    func planRemoval(of items: [BackedUpItem]) async throws -> RemovalPlan
+    /// Removes what the plan says, leaving out anything that no longer holds. Returns how many were removed.
+    func remove(_ plan: RemovalPlan) async throws -> Int
+}
+
+public struct DefaultPhotoDeviceManager: PhotoDeviceManager {
+    private let accessTokens: any AccessTokenEngine
+    private let checksums: any ChecksumEngine
+    private let remoteFiles: any RemoteFileAccessor
+    private let localFiles: any LocalFileAccessor
+    private let photos: any PhotoLibraryAccessor
+    private let cache: any ChecksumCacheAccessor
+    private let thumbnails: any ThumbnailCacheAccessor
+    private let rule: any NetworkRuleEngine
+
+    public init(
+        accessTokens: any AccessTokenEngine, checksums: any ChecksumEngine, remoteFiles: any RemoteFileAccessor,
+        localFiles: any LocalFileAccessor, photos: any PhotoLibraryAccessor, cache: any ChecksumCacheAccessor,
+        thumbnails: any ThumbnailCacheAccessor, rule: any NetworkRuleEngine
+    ) {
+        self.rule = rule
+        self.accessTokens = accessTokens
+        self.checksums = checksums
+        self.remoteFiles = remoteFiles
+        self.localFiles = localFiles
+        self.photos = photos
+        self.cache = cache
+        self.thumbnails = thumbnails
+    }
+
+    public func presence(of items: [BackedUpItem]) async throws -> DevicePresence {
+        guard [.limited, .full].contains(photos.access()) else {
+            return DevicePresence(isKnown: false)
+        }
+        let originals = try cache.load()
+        var held: [FileChecksum: String] = [:]
+        var presence = DevicePresence()
+        for photo in try await photos.items() {
+            for resource in photo.resources {
+                if let checksum = originals[photo.key(of: resource)] {
+                    held[checksum] = photo.id
+                } else {
+                    presence.unchecked += 1
+                }
+            }
+        }
+        for item in items {
+            let ids = item.files.compactMap { held[Self.checksum(of: $0)] }
+            if ids.count == item.files.count, let id = ids.first {
+                presence.onDevice[item.id] = id
+            }
+        }
+        return presence
+    }
+
+    public func thumbnail(of item: BackedUpItem, onDeviceAs id: String?) async -> Data? {
+        guard let first = item.files.first else { return nil }
+        let checksum = Self.checksum(of: first)
+        if let kept = thumbnails.load(checksum) {
+            return kept
+        }
+        var picture: Data? = nil
+        if let id {
+            picture = await photos.thumbnail(ofItem: id)
+        }
+        // "Wi-Fi only" holds here too: the request does not go over mobile data.
+        if picture == nil, first.hasThumbnail == true, let access = try? await accessTokens.access() {
+            picture = try? await remoteFiles.thumbnail(
+                of: first.id, on: access.server, accessToken: access.accessToken,
+                unmeteredOnly: rule.isUnmeteredOnly())
+        }
+        if let picture {
+            thumbnails.save(picture, for: checksum)
+        }
+        return picture
+    }
+
+    public func planRemoval(of items: [BackedUpItem]) async throws -> RemovalPlan {
+        guard [.limited, .full].contains(await photos.requestAccess()) else {
+            throw SanctuaryError.photoAccessDenied
+        }
+        let wanted = Set(items.flatMap(\.files).map(Self.checksum))
+        let originals = try cache.load()
+        // Only originals known to be among those asked for. Each is read again below.
+        let matching = try await photos.items().filter { photo in
+            photo.resources.contains { originals[photo.key(of: $0)].map(wanted.contains) == true }
+        }
+        let onServer = try await checksumsOnServer()
+
+        var plan = RemovalPlan()
+        for photo in matching {
+            try Task.checkCancellation()
+            if photo.hasUnsavedParts {
+                plan.edited += 1
+                continue
+            }
+            do {
+                var read: [FileChecksum] = []
+                for resource in photo.resources {
+                    read.append(try await checksum(of: resource, in: photo))
+                }
+                if read.allSatisfy(onServer.contains) {
+                    plan.candidates.append(.init(id: photo.id, changedAt: photo.changedAt, checksums: read))
+                } else {
+                    plan.notBackedUp += 1
+                }
+            } catch SanctuaryError.photoUnavailable {
+                plan.unreadable += 1
+            }
+        }
+        return plan
+    }
+
+    public func remove(_ plan: RemovalPlan) async throws -> Int {
+        // The user may have taken a while to decide, so both sides are looked at again.
+        let onServer = try await checksumsOnServer()
+        // Only the planned ones. Listing the whole library is slow when there are thousands.
+        let planned = try await photos.items(ids: plan.candidates.map(\.id))
+        let now = Dictionary(planned.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        let still = plan.candidates.filter { candidate in
+            guard let photo = now[candidate.id] else { return false }
+            return photo.changedAt == candidate.changedAt && !photo.hasUnsavedParts
+                && photo.resources.count == candidate.checksums.count
+                && candidate.checksums.allSatisfy(onServer.contains)
+        }
+        guard !still.isEmpty else { return 0 }
+        // While they are still here to take a picture of.
+        for candidate in still {
+            guard let first = candidate.checksums.first, thumbnails.load(first) == nil,
+                let picture = await photos.thumbnail(ofItem: candidate.id)
+            else { continue }
+            thumbnails.save(picture, for: first)
+        }
+        try await photos.remove(ids: still.map(\.id))
+        return still.count
+    }
+
+    private func checksum(of resource: PhotoResource, in photo: PhotoItem) async throws -> FileChecksum {
+        let copy = try localFiles.newFile()
+        defer { localFiles.remove(copy) }
+        try await photos.export(resource, ofItem: photo.id, to: copy)
+        return try await checksums.checksum(of: copy)
+    }
+
+    /// What the server lists now. What is in Recently deleted is not in that list.
+    private func checksumsOnServer() async throws -> Set<FileChecksum> {
+        var present: Set<FileChecksum> = []
+        var after: UUID?
+        repeat {
+            let access = try await accessTokens.access()
+            let page = try await remoteFiles.list(after: after, on: access.server, accessToken: access.accessToken)
+            present.formUnion(page.files.filter { $0.eraseAt == nil }.map(Self.checksum))
+            after = page.files.isEmpty ? nil : page.next
+        } while after != nil
+        return present
+    }
+
+    private static func checksum(of file: RemoteFile) -> FileChecksum {
+        FileChecksum(sizeBytes: file.sizeBytes, sha256: file.sha256)
+    }
+}

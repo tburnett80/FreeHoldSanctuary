@@ -23,6 +23,11 @@ public final class AppModel {
         }
     }
 
+    /// Who is signed in, when known. Only for showing.
+    public func userName() -> String? {
+        (try? accounts.currentUser()) ?? nil
+    }
+
     public var canSignIn: Bool {
         !isWorking && !serverAddress.trimmingCharacters(in: .whitespaces).isEmpty
     }

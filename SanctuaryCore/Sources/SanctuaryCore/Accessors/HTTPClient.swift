@@ -20,6 +20,14 @@ public struct HTTPClient: Sendable {
         }
     }
 
+    /// The status, and one header of an answer without a body.
+    func head(for request: URLRequest, reading header: String) async throws -> (Int, String?) {
+        try await send {
+            let (_, response) = try await session.data(for: request)
+            return (try status(of: response), (response as? HTTPURLResponse)?.value(forHTTPHeaderField: header))
+        }
+    }
+
     func upload(
         _ file: URL, for request: URLRequest, progress: @escaping @Sendable (Double) -> Void
     ) async throws -> (Data, Int) {

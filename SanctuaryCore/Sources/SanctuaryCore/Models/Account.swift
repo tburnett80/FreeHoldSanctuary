@@ -17,8 +17,11 @@ public struct Tokens: Codable, Equatable, Sendable {
     public let accessToken: String
     public let refreshToken: String?
     public let expiresAt: Date
+    /// What the provider calls the user. Only for showing who is signed in.
+    public let userName: String?
 
-    public init(accessToken: String, refreshToken: String?, expiresAt: Date) {
+    public init(accessToken: String, refreshToken: String?, expiresAt: Date, userName: String? = nil) {
+        self.userName = userName
         self.accessToken = accessToken
         self.refreshToken = refreshToken
         self.expiresAt = expiresAt

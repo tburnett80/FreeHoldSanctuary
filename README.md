@@ -2,7 +2,7 @@
 
 The iPhone app for [FreeHold](https://github.com/tburnett80/FreeHold): backs up your phone to a server you or someone you trust runs.
 
-So far it signs in, backs up one photo or video at a time, lists what is stored, and downloads a file only if it is identical to the original. There is no encryption yet, so whoever runs the server can read what you upload.
+So far it signs in, backs up your photos and videos while it is open, and restores them to Photos by month. It only keeps a download that is identical to the original. There is no encryption yet, so whoever runs the server can read what you upload.
 
 ## Run it on an iPhone
 

@@ -47,6 +47,7 @@ import FoundationNetworking
 final class StubProtocol: URLProtocol {
     typealias Answer = @Sendable (URLRequest) -> (Int, String)?
     static let answers = Shared<[String: Answer]>([:])
+    static let headers = Shared<[String: [String: String]]>([:])
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -58,15 +59,17 @@ final class StubProtocol: URLProtocol {
             return
         }
         let response = HTTPURLResponse(
-            url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
+            url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
+            headerFields: Self.headers.value[request.url!.host()!])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(body.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
 
     /// A client whose requests to the returned server get this answer. Nil means that the connection is lost.
-    static func client(_ answer: @escaping Answer) -> (HTTPClient, URL) {
+    static func client(headers: [String: String] = [:], _ answer: @escaping Answer) -> (HTTPClient, URL) {
         let host = "h\(UUID().uuidString.lowercased()).test"
+        Self.headers.change { $0[host] = headers }
         answers.change { $0[host] = answer }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubProtocol.self]
@@ -154,6 +157,25 @@ final class StubProtocol: URLProtocol {
         }
     }
 
+    private static func idToken(_ claims: String) -> String {
+        let payload = Data(claims.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        return "head.\(payload).signature"
+    }
+
+    @Test(arguments: [
+        (idToken(#"{"preferred_username":"tim","email":"t@example.test"}"#), String?.some("tim")),
+        (idToken(#"{"email":"t@example.test","name":"T"}"#), "t@example.test"),
+        (idToken(#"{"name":"T"}"#), "T"), (idToken(#"{"sub":"1"}"#), nil), ("nonsense", nil), ("a.%%.c", nil),
+    ])
+    func refresh_IDToken_SaysWhoIsSignedIn(token: String, name: String?) async throws {
+        let (http, endpoint) = StubProtocol.client { _ in (200, #"{"access_token":"a","id_token":"\#(token)"}"#) }
+        let grant = try await OpenIDProviderAccessor(http: http).refresh(
+            token: "r", clientID: "app", at: provider(endpoint))
+        #expect(grant.userName == name)
+    }
+
     @Test func revoke_Refused_Fails() async throws {
         let (http, endpoint) = StubProtocol.client { _ in (400, "") }
         let accessor = OpenIDProviderAccessor(http: http)
@@ -174,15 +196,138 @@ final class StubProtocol: URLProtocol {
          "sha256":"AQI=","uploadedAt":"2026-12-24T02:51:05.1234567+00:00"}
         """
 
-    private func upload(_ answer: @escaping StubProtocol.Answer, name: String = "a.txt") async throws -> RemoteFile {
+    private func upload(_ answer: @escaping StubProtocol.Answer, name: String = "a.txt", offset: Int64 = 0)
+        async throws -> RemoteFile
+    {
         let folder = TemporaryFolder()
         let file = try DiskLocalFileAccessor(root: folder.url).newFile()
         try Data("hello".utf8).write(to: file)
         let (http, server) = StubProtocol.client(answer)
         return try await HTTPRemoteFileAccessor(http: http).upload(
-            FileToUpload(id: Self.id, url: file, name: name, contentType: "text/plain"),
+            FileToUpload(id: Self.id, url: file, name: name, contentType: "text/plain"), from: offset,
             checksum: FileChecksum(sizeBytes: 5, sha256: Data([1, 2])), to: server, accessToken: "secret"
         ) { _ in }
+    }
+
+    @Test(arguments: [(Int64(0), String?.none), (3, "3")])
+    func upload_Offset_IsSentOnlyWhenContinuing(offset: Int64, header: String?) async throws {
+        let sent = Shared<URLRequest?>(nil)
+        _ = try await upload(
+            { request in
+                sent.value = request
+                return (201, Self.stored)
+            }, offset: offset)
+        #expect(sent.value?.value(forHTTPHeaderField: "Upload-Offset") == header)
+    }
+
+    @Test(arguments: [
+        (#"{"code":"upload_in_progress"}"#, SanctuaryError.uploadInProgress),
+        (#"{"code":"offset_mismatch","offsetBytes":4}"#, .uploadOffsetMismatch(offset: 4)),
+    ])
+    func upload_CannotContinueYet_SaysWhy(body: String, expected: SanctuaryError) async {
+        await #expect(throws: expected) { _ = try await upload { _ in (409, body) } }
+    }
+
+    @Test func upload_ChosenFolder_IsSentEncoded() async throws {
+        let sent = Shared<URLRequest?>(nil)
+        let folder = TemporaryFolder()
+        let file = try DiskLocalFileAccessor(root: folder.url).newFile()
+        try Data("hello".utf8).write(to: file)
+        let (http, server) = StubProtocol.client { request in
+            sent.value = request
+            return (201, Self.stored)
+        }
+        _ = try await HTTPRemoteFileAccessor(http: http).upload(
+            FileToUpload(id: Self.id, url: file, name: "a", contentType: "x", folder: "Fam/Zoë"), from: 0,
+            checksum: FileChecksum(sizeBytes: 5, sha256: Data([1])), to: server, accessToken: "secret"
+        ) { _ in }
+        #expect(sent.value?.value(forHTTPHeaderField: "FreeHold-Folder") == "Fam%2FZo%C3%AB")
+    }
+
+    @Test(arguments: [
+        (#"{"code":"invalid_folder"}"#, 400, SanctuaryError.invalidFolder),
+        (#"{"code":"folder_unavailable"}"#, 409, .folderUnavailable),
+    ])
+    func upload_FolderRefused_SaysWhy(body: String, status: Int, expected: SanctuaryError) async {
+        await #expect(throws: expected) { _ = try await upload { _ in (status, body) } }
+    }
+
+    @Test func list_ThumbnailAndFolder_AreRead() async throws {
+        let body = Self.stored.dropLast() + #","hasThumbnail":true,"folder":"Family"}"#
+        let (http, server) = StubProtocol.client { _ in (200, #"{"files":[\#(body)],"next":null}"#) }
+        let file = try await HTTPRemoteFileAccessor(http: http).list(after: nil, on: server, accessToken: "s").files[0]
+        #expect(file.hasThumbnail == true && file.folder == "Family")
+    }
+
+    @Test(arguments: [(200, #"{"folders":["a"]}"#, [String]?.some(["a"])), (404, "", nil)])
+    func folders_AreReadFromAServerThatHasThem(status: Int, body: String, expected: [String]?) async throws {
+        let (http, server) = StubProtocol.client { request in
+            request.url!.path().hasSuffix("/api/v1/files/folders") ? (status, body) : (500, "")
+        }
+        let folders = try await HTTPRemoteFileAccessor(http: http).folders(on: server, accessToken: "s")
+        #expect(folders == expected)
+    }
+
+    @Test func folders_ServerFails_Throws() async {
+        let (http, server) = StubProtocol.client { _ in (500, "") }
+        await #expect(throws: SanctuaryError.serverFailed(status: 500)) {
+            _ = try await HTTPRemoteFileAccessor(http: http).folders(on: server, accessToken: "s")
+        }
+    }
+
+    @Test(arguments: [(204, true), (413, false)])
+    func uploadThumbnail_SendsItsDigest(status: Int, stored: Bool) async {
+        let sent = Shared<URLRequest?>(nil)
+        let (http, server) = StubProtocol.client { request in
+            sent.value = request
+            return (status, "")
+        }
+        let accepted = (try? await HTTPRemoteFileAccessor(http: http).uploadThumbnail(
+            Data("p".utf8), sha256: Data([1, 2]), of: Self.id, on: server, accessToken: "s", unmeteredOnly: true))
+            != nil
+        #expect(accepted == stored)
+        #expect(sent.value?.httpMethod == "PUT" && sent.value?.url?.path().hasSuffix("/thumbnail") == true)
+        #expect(sent.value?.value(forHTTPHeaderField: "Content-Digest") == "sha-256=:AQI=:")
+    }
+
+    @Test(arguments: [(200, Data?.some(Data("p".utf8))), (404, nil)])
+    func thumbnail_IsReadWhenThere(status: Int, expected: Data?) async throws {
+        let (http, server) = StubProtocol.client { _ in (status, status == 200 ? "p" : "") }
+        let picture = try await HTTPRemoteFileAccessor(http: http).thumbnail(
+            of: Self.id, on: server, accessToken: "s", unmeteredOnly: false)
+        #expect(picture == expected)
+    }
+
+    @Test func thumbnail_ServerFails_Throws() async {
+        let (http, server) = StubProtocol.client { _ in (500, "") }
+        await #expect(throws: SanctuaryError.serverFailed(status: 500)) {
+            _ = try await HTTPRemoteFileAccessor(http: http).thumbnail(
+                of: Self.id, on: server, accessToken: "s", unmeteredOnly: false)
+        }
+    }
+
+    private func offset(_ status: Int, _ headers: [String: String] = [:]) async throws -> Int64 {
+        let (http, server) = StubProtocol.client(headers: headers) { request in
+            request.httpMethod == "HEAD" && request.url!.path().hasSuffix("/\(Self.id.uuidString)/upload")
+                ? (status, "") : (500, "")
+        }
+        return try await HTTPRemoteFileAccessor(http: http).uploadOffset(
+            of: Self.id, on: server, accessToken: "secret")
+    }
+
+    @Test func uploadOffset_Held_IsRead() async throws {
+        #expect(try await offset(204, ["Upload-Offset": "12"]) == 12)
+        #expect(try await offset(204) == 0)
+    }
+
+    @Test(arguments: [404, 405])
+    func uploadOffset_ServerCannotContinue_IsNothing(status: Int) async throws {
+        #expect(try await offset(status) == 0)
+    }
+
+    @Test(arguments: [(401, SanctuaryError.signInExpired), (503, .serverFailed(status: 503))])
+    func uploadOffset_Refused_SaysWhy(status: Int, expected: SanctuaryError) async {
+        await #expect(throws: expected) { _ = try await offset(status) }
     }
 
     @Test(arguments: [200, 201])
@@ -222,6 +367,22 @@ final class StubProtocol: URLProtocol {
     ])
     func upload_Refused_SaysWhy(status: Int, body: String, expected: SanctuaryError) async {
         await #expect(throws: expected) { try await upload { _ in (status, body) } }
+    }
+
+    @Test(arguments: [(true, false), (false, true)])
+    func download_WiFiOnly_RefusesMobileData(unmeteredOnly: Bool, allowsExpensive: Bool) async throws {
+        let allowed = Shared<Bool?>(nil)
+        let (http, server) = StubProtocol.client { request in
+            allowed.value = request.allowsExpensiveNetworkAccess
+            return (200, "content")
+        }
+        let folder = TemporaryFolder()
+        try FileManager.default.createDirectory(at: folder.url, withIntermediateDirectories: true)
+        let copy = folder.url.appending(path: "copy")
+        try await HTTPRemoteFileAccessor(http: http).download(
+            id: Self.id, from: server, accessToken: "secret", to: copy, unmeteredOnly: unmeteredOnly)
+        #expect(allowed.value == allowsExpensive)
+        #expect(try Data(contentsOf: copy) == Data("content".utf8))
     }
 
     @Test func list_WithAfter_AsksForThatPage() async throws {

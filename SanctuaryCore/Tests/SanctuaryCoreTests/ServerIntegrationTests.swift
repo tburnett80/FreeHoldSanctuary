@@ -19,12 +19,13 @@ struct ServerIntegrationTests {
     private let local: DiskLocalFileAccessor
     private let account: DefaultAccountManager
     private let backup: DefaultBackupManager
+    private let accessTokens: DefaultAccessTokenEngine
 
     init() {
         let makeSha256: MakeSha256 = { TestSha256() }
         let addresses = DefaultServerAddressEngine(allowsLocalHTTP: true)
         let providers = OpenIDProviderAccessor(http: http)
-        let accessTokens = DefaultAccessTokenEngine(
+        accessTokens = DefaultAccessTokenEngine(
             accounts: accounts, providers: providers, addresses: addresses, now: { Date() })
         local = DiskLocalFileAccessor(root: folder.url)
         account = DefaultAccountManager(
@@ -33,7 +34,17 @@ struct ServerIntegrationTests {
             authorization: DefaultAuthorizationEngine(makeSha256: makeSha256), accessTokens: accessTokens)
         backup = DefaultBackupManager(
             accessTokens: accessTokens, checksums: DefaultChecksumEngine(files: local, makeSha256: makeSha256),
-            remoteFiles: HTTPRemoteFileAccessor(http: http), localFiles: local)
+            remoteFiles: HTTPRemoteFileAccessor(http: http), localFiles: local,
+            uploader: DefaultUploadEngine(remoteFiles: HTTPRemoteFileAccessor(http: http), localFiles: local),
+            rule: FakeRule(), photos: FakePhotos(),
+            uploadIds: DiskUploadIdAccessor(
+                file: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)),
+            thumbnails: DefaultThumbnailEngine(
+                cache: DiskThumbnailCacheAccessor(
+                    folder: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)),
+                photos: FakePhotos(), remoteFiles: HTTPRemoteFileAccessor(http: http), makeSha256: makeSha256),
+            cache: DiskChecksumCacheAccessor(
+                file: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)))
     }
 
     private func signIn() async throws { _ = try await account.signIn(to: testServer!) }
@@ -65,6 +76,70 @@ struct ServerIntegrationTests {
         #expect(try Data(contentsOf: copy) == content)
         #expect(copy.lastPathComponent == "été 1.MOV")
         #expect(progress.value.last == 1)
+    }
+
+    @Test(arguments: [("America/New_York", "2026-12"), ("Asia/Kolkata", "2027-01"), ("GMT", "2027-01")])
+    func file_WithItsDate_IsListedInTheMonthOfThatTimeZone(zone: String, month: String) async throws {
+        try await signIn()
+        let remote = HTTPRemoteFileAccessor(http: http, timeZone: TimeZone(identifier: zone)!)
+        // 2027-01-01 01:00 UTC
+        let takenAt = Date(timeIntervalSince1970: 1_798_765_200)
+        let group = UUID()
+        let url = try local.newFile()
+        try Data("photo".utf8).write(to: url)
+        let access = try await accessTokens.access()
+
+        let stored = try await remote.upload(
+            FileToUpload(url: url, name: "IMG_1.HEIC", contentType: "image/heic", takenAt: takenAt, groupID: group), from: 0,
+            checksum: FileChecksum(sizeBytes: 5, sha256: Data("photo".utf8).testSha256), to: access.server,
+            accessToken: access.accessToken
+        ) { _ in }
+
+        #expect(stored.takenAt == takenAt && stored.takenMonth == month && stored.groupID == group)
+    }
+
+    @Test func delete_OwnFile_CanBeRecoveredUntilErased() async throws {
+        try await signIn()
+        let content = Data("gone".utf8)
+        let stored = try await backup.upload(try picked(content)) { _ in }
+        let remote = HTTPRemoteFileAccessor(http: http)
+        let access = try await accessTokens.access()
+        let (server, token) = (access.server, access.accessToken)
+
+        try await remote.delete(id: stored.id, from: server, accessToken: token)
+        // Again, which must not be an error.
+        try await remote.delete(id: stored.id, from: server, accessToken: token)
+
+        #expect(try await !backup.files().contains { $0.id == stored.id })
+        await #expect(throws: SanctuaryError.fileNotFound) { try await backup.download(stored) }
+        let binned = try await deleted(remote, server, token).first { $0.id == stored.id }
+        #expect(binned?.eraseAt != nil)
+
+        try await remote.restore(id: stored.id, on: server, accessToken: token)
+        #expect(try await backup.files().contains { $0.id == stored.id })
+
+        try await remote.delete(id: stored.id, from: server, accessToken: token)
+        try await remote.erase(id: stored.id, from: server, accessToken: token)
+        try await remote.erase(id: stored.id, from: server, accessToken: token)
+        #expect(try await !deleted(remote, server, token).contains { $0.id == stored.id })
+        await #expect(throws: SanctuaryError.fileNotFound) {
+            try await remote.restore(id: stored.id, on: server, accessToken: token)
+        }
+        try await remote.emptyDeleted(on: server, accessToken: token)
+        #expect(try await deleted(remote, server, token).isEmpty)
+    }
+
+    private func deleted(_ remote: HTTPRemoteFileAccessor, _ server: URL, _ token: String) async throws
+        -> [RemoteFile]
+    {
+        var files: [RemoteFile] = []
+        var after: UUID?
+        repeat {
+            let page = try await remote.listDeleted(after: after, on: server, accessToken: token)
+            files += page.files
+            after = page.next
+        } while after != nil
+        return files
     }
 
     @Test func upload_RepeatedWithTheSameFile_IsStoredOnce() async throws {

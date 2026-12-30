@@ -21,6 +21,22 @@ public struct DiskLocalFileAccessor: LocalFileAccessor {
         }
     }
 
+    public func copy(_ url: URL, from offset: Int64, to destination: URL) throws {
+        let source = try onDevice { try FileHandle(forReadingFrom: url) }
+        defer { try? source.close() }
+        try onDevice {
+            try source.seek(toOffset: UInt64(offset))
+            try Data().write(to: destination)
+        }
+        let target = try onDevice { try FileHandle(forWritingTo: destination) }
+        defer { try? target.close() }
+        while let chunk = try releasingMemory({ try onDevice { try source.read(upToCount: Self.chunkBytes) } }),
+            !chunk.isEmpty
+        {
+            try releasingMemory { try onDevice { try target.write(contentsOf: chunk) } }
+        }
+    }
+
     public func newFile() throws -> URL {
         let folder = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try onDevice { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }

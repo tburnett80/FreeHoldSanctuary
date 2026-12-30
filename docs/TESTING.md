@@ -48,3 +48,14 @@ Check these by hand after changing the app target:
 3. Delete the app and install it again. It must ask to sign in, and then restore the same files.
 4. Turn off Wi-Fi during an upload, turn it on again and choose Try again.
 5. Back up a file larger than the server's limit.
+6. Turn backup on, once with all photos allowed and once with a selection. Include a Live Photo, a video and a photo that is only in iCloud.
+7. Close and open the app: nothing is sent twice. Take a photo: only it is sent.
+8. Delete some of the backed up photos from Photos, restore them, and check their dates and that the Live Photo plays.
+9. Turn Wi-Fi off with "Wi-Fi only" on: backup waits.
+10. Stop the server during a backup: it tries again, then says why. Start it and choose Try again.
+11. With thousands of items, scroll the Backup lists and the Library, and jump to an old month.
+12. **With throwaway photos only**, remove a selection from the device. Refuse once at iOS's question. Include an edited photo, which must stay. Then restore what was removed. With iCloud Photos on, removing deletes from iCloud too.
+13. With a server that can continue uploads, back up a large video, turn Wi-Fi off half way, turn it on again and choose Try again: progress carries on from about where it was. Repeat, closing the app instead.
+14. In Library, back up one photo with "+", find it under the month it was taken, then use "Save or share a copy" on a Live Photo. In Settings, check the server and name, change "Wi-Fi only", and sign out.
+15. With "Wi-Fi only" on and Wi-Fi off, try "+", Restore and "Save or share a copy": "+" waits and goes on when Wi-Fi returns, and the others say why.
+16. With limited photo access, add a photo that is not allowed with "+": it asks, and uploads nothing until the photo is chosen. Cancel once. Add it again after it was backed up: one copy, under its original name.

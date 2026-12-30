@@ -4,6 +4,8 @@ import Foundation
 public protocol LocalFileAccessor: Sendable {
     /// Reads a file in pieces, so a large video never has to fit in memory.
     func read(_ url: URL, consume: (Data) throws -> Void) throws
+    /// Writes what comes after the first `offset` bytes of a file to a new one, in pieces.
+    func copy(_ url: URL, from offset: Int64, to destination: URL) throws
     /// An unused place for a new temporary file.
     func newFile() throws -> URL
     /// Gives a temporary file its real name, so it can be shared or saved. The name may come from anywhere.

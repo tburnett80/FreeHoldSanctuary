@@ -190,6 +190,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "FreeHold Sanctuary";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connects to your FreeHold server when it is on the same network.";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Saves the files you download to your photo library.";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Backs up your photos and videos to your FreeHold server, and puts them back when you restore.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
@@ -216,6 +217,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "FreeHold Sanctuary";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connects to your FreeHold server when it is on the same network.";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Saves the files you download to your photo library.";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Backs up your photos and videos to your FreeHold server, and puts them back when you restore.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
