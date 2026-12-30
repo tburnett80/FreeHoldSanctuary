@@ -69,7 +69,8 @@ public actor DefaultAccessTokenEngine: AccessTokenEngine {
         Tokens(
             accessToken: grant.accessToken,
             refreshToken: grant.refreshToken ?? old?.refreshToken,
-            expiresAt: now().addingTimeInterval(grant.lifetimeSeconds ?? Self.assumedLifetimeSeconds))
+            expiresAt: now().addingTimeInterval(grant.lifetimeSeconds ?? Self.assumedLifetimeSeconds),
+            userName: grant.userName ?? old?.userName)
     }
 
     private func renew(_ account: Account, with refreshToken: String) async throws -> Access {

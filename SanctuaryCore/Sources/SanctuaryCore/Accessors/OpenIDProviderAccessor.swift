@@ -17,6 +17,7 @@ public struct OpenIDProviderAccessor: IdentityProviderAccessor {
         let access_token: String
         let refresh_token: String?
         let expires_in: Double?
+        let id_token: String?
     }
 
     private struct ErrorBody: Decodable {
@@ -88,7 +89,26 @@ public struct OpenIDProviderAccessor: IdentityProviderAccessor {
             throw SanctuaryError.signInProviderInvalid
         }
         return TokenGrant(
-            accessToken: body.access_token, refreshToken: body.refresh_token, lifetimeSeconds: body.expires_in)
+            accessToken: body.access_token, refreshToken: body.refresh_token, lifetimeSeconds: body.expires_in,
+            userName: body.id_token.flatMap(Self.userName))
+    }
+
+    /// The user's name in an ID token. The signature is not checked: the token came straight from the provider,
+    /// and the name is only shown, never trusted for access.
+    private static func userName(in idToken: String) -> String? {
+        struct Claims: Decodable {
+            let preferred_username: String?
+            let email: String?
+            let name: String?
+        }
+        let parts = idToken.split(separator: ".")
+        guard parts.count == 3 else { return nil }
+        var payload = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
+        guard let data = Data(base64Encoded: payload),
+            let claims = try? JSONDecoder().decode(Claims.self, from: data)
+        else { return nil }
+        return claims.preferred_username ?? claims.email ?? claims.name
     }
 
     private static func form(_ fields: [(String, String)], to endpoint: URL) -> URLRequest {

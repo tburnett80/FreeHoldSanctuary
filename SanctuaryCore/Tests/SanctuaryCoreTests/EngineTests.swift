@@ -173,6 +173,14 @@ import Testing
             addresses: DefaultServerAddressEngine(allowsLocalHTTP: false), now: { Sample.now })
     }
 
+    @Test(arguments: [(String?.none, "tim"), ("new name", "new name")])
+    func tokens_Name_IsKeptUntilTheProviderGivesAnother(given: String?, expected: String) {
+        let old = Tokens(accessToken: "a", refreshToken: "r", expiresAt: Sample.now, userName: "tim")
+        let grant = TokenGrant(accessToken: "b", refreshToken: nil, lifetimeSeconds: 60, userName: given)
+
+        #expect(engine(FakeAccounts(nil)).tokens(from: grant, replacing: old).userName == expected)
+    }
+
     @Test func access_ValidToken_IsUsedAsIs() async throws {
         let access = try await engine(FakeAccounts(Sample.account(expiresIn: 61))).access()
         #expect(access == Access(server: Sample.server, accessToken: "access-1"))

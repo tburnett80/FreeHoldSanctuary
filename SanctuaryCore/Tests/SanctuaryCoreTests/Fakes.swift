@@ -107,6 +107,19 @@ struct FakePage: SignInPageAccessor {
 }
 
 final class FakeRemoteFiles: RemoteFileAccessor {
+    func delete(id: UUID, from server: URL, accessToken: String) async throws {}
+    func listDeleted(after: UUID?, on server: URL, accessToken: String) async throws -> RemoteFilePage {
+        RemoteFilePage(files: [], next: nil)
+    }
+    func restore(id: UUID, on server: URL, accessToken: String) async throws {}
+    func erase(id: UUID, from server: URL, accessToken: String) async throws {}
+    func emptyDeleted(on server: URL, accessToken: String) async throws {}
+    func folders(on server: URL, accessToken: String) async throws -> [String]? { nil }
+    func uploadThumbnail(
+        _ picture: Data, sha256: Data, of id: UUID, on server: URL, accessToken: String, unmeteredOnly: Bool
+    ) async throws {}
+    func thumbnail(of id: UUID, on server: URL, accessToken: String, unmeteredOnly: Bool) async throws -> Data? { nil }
+
     let pages = Shared<[RemoteFilePage]>([])
     let asked = Shared<[UUID?]>([])
     let uploadAnswer = Shared<@Sendable (FileToUpload, FileChecksum) throws -> RemoteFile>({ file, checksum in
@@ -115,22 +128,39 @@ final class FakeRemoteFiles: RemoteFileAccessor {
             sha256: checksum.sha256, uploadedAt: Sample.now)
     })
     let content = Shared<Result<Data, SanctuaryError>>(.success(Data()))
+    let downloadedUnmetered = Shared<[Bool]>([])
 
     func upload(
-        _ file: FileToUpload, checksum: FileChecksum, to server: URL, accessToken: String,
+        _ file: FileToUpload, from offset: Int64, checksum: FileChecksum, to server: URL, accessToken: String,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws -> RemoteFile {
         try uploadAnswer.value(file, checksum)
     }
+
+    func uploadOffset(of id: UUID, on server: URL, accessToken: String) async throws -> Int64 { 0 }
 
     func list(after: UUID?, on server: URL, accessToken: String) async throws -> RemoteFilePage {
         asked.change { $0.append(after) }
         return pages.value[asked.value.count - 1]
     }
 
-    func download(id: UUID, from server: URL, accessToken: String, to destination: URL) async throws {
+    func download(
+        id: UUID, from server: URL, accessToken: String, to destination: URL, unmeteredOnly: Bool
+    ) async throws {
+        downloadedUnmetered.change { $0.append(unmeteredOnly) }
         try content.value.get().write(to: destination)
     }
+}
+
+final class FakeRule: NetworkRuleEngine {
+    let unmetered = Shared(false)
+    let held = Shared(false)
+    func isUnmeteredOnly() -> Bool { unmetered.value }
+    func isHeldBack() async -> Bool { held.value }
+}
+
+struct NoThumbnails: ThumbnailEngine {
+    func share(_ file: RemoteFile, ofItem id: String?, to access: Access, unmeteredOnly: Bool) async -> Bool { true }
 }
 
 struct FakeAccess: AccessTokenEngine {

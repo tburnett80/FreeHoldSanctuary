@@ -3,6 +3,8 @@ import Foundation
 public protocol AccountManager: Sendable {
     /// The server the user is signed in to, if any.
     func currentServer() throws -> URL?
+    /// The name of who is signed in, when the provider has said.
+    func currentUser() throws -> String?
     /// Finds the server, lets the user sign in and remembers the account.
     func signIn(to serverAddress: String) async throws -> URL
     /// Always forgets the account on this device, even when the provider cannot be told.
@@ -34,6 +36,10 @@ public struct DefaultAccountManager: AccountManager {
 
     public func currentServer() throws -> URL? {
         try accounts.load()?.connection.server
+    }
+
+    public func currentUser() throws -> String? {
+        try accounts.load()?.tokens.userName
     }
 
     public func signIn(to serverAddress: String) async throws -> URL {

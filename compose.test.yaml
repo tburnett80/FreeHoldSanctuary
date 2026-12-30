@@ -21,6 +21,7 @@ services:
       Authentication__Authority: http://keycloak:8080/realms/freehold
       Authentication__Audience: freehold-api
       Authentication__ClientId: freehold-app
+      Database__Provider: PostgreSql
       ConnectionStrings__FreeHold: Host=postgres;Database=freehold;Username=freehold_server;Password=local-test-only
       Storage__MaxFileBytes: "4000000"
       Storage__MinFreeBytes: "0"

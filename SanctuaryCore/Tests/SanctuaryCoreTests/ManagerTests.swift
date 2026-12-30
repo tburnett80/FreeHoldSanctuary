@@ -30,6 +30,7 @@ import Testing
                         accessToken: "access-2", refreshToken: "refresh-2",
                         expiresAt: Sample.now.addingTimeInterval(300))))
         #expect(try manager().currentServer() == Sample.server)
+        #expect(try manager().currentUser() == nil)
     }
 
     @Test func signIn_Cancelled_ChangesNothing() async {
@@ -94,15 +95,21 @@ import Testing
 
 @Suite struct BackupManagerTests {
     private let folder = TemporaryFolder()
+    private let ids = TemporaryFolder()
     private let remote = FakeRemoteFiles()
     private let local: DiskLocalFileAccessor
     private let manager: DefaultBackupManager
+    private let rule = FakeRule()
 
     init() {
         local = DiskLocalFileAccessor(root: folder.url)
         manager = DefaultBackupManager(
             accessTokens: FakeAccess(), checksums: DefaultChecksumEngine(files: local) { TestSha256() },
-            remoteFiles: remote, localFiles: local)
+            remoteFiles: remote, localFiles: local,
+            uploader: DefaultUploadEngine(remoteFiles: remote, localFiles: local), rule: rule,
+            photos: FakePhotos(),
+            uploadIds: DiskUploadIdAccessor(file: ids.url.appending(path: "ids")), thumbnails: NoThumbnails(),
+            cache: DiskChecksumCacheAccessor(file: ids.url.appending(path: "checksums")))
     }
 
     private func picked(_ content: String = "hello") throws -> FileToUpload {
@@ -177,9 +184,85 @@ import Testing
         #expect(folder.fileCount == 0)
     }
 
+    @Test func upload_Picked_SendsItsDateAndTheWiFiRule() async throws {
+        rule.unmetered.value = true
+        let sent = Shared<FileToUpload?>(nil)
+        let working = remote.uploadAnswer.value
+        remote.uploadAnswer.value = { file, checksum in
+            sent.value = file
+            return try working(file, checksum)
+        }
+        var file = try picked()
+        file.takenAt = Date(timeIntervalSince1970: 5)
+        _ = try await manager.upload(file) { _ in }
+        #expect(sent.value?.takenAt == file.takenAt && sent.value?.unmeteredOnly == true)
+    }
+
+    @Test func download_HeldBack_AsksForNothing() async {
+        rule.held.value = true
+        #expect(await manager.isHeldBack())
+        await #expect(throws: SanctuaryError.wifiRequired) { try await manager.download(Sample.remoteFile()) }
+        #expect(remote.downloadedUnmetered.value.isEmpty && folder.fileCount == 0)
+    }
+
+    @Test(arguments: [(false, SanctuaryError.unreachable), (true, SanctuaryError.wifiRequired)])
+    func download_ConnectionLost_SaysWhichItWas(wifiGone: Bool, expected: SanctuaryError) async {
+        rule.unmetered.value = true
+        // Wi-Fi goes while the file is on its way.
+        let failing = FailingDownload(rule: rule, wifiGone: wifiGone)
+        let manager = DefaultBackupManager(
+            accessTokens: FakeAccess(), checksums: DefaultChecksumEngine(files: local) { TestSha256() },
+            remoteFiles: failing, localFiles: local,
+            uploader: DefaultUploadEngine(remoteFiles: remote, localFiles: local), rule: rule,
+            photos: FakePhotos(), uploadIds: DiskUploadIdAccessor(file: ids.url.appending(path: "ids")), thumbnails: NoThumbnails(),
+            cache: DiskChecksumCacheAccessor(file: ids.url.appending(path: "checksums")))
+        await #expect(throws: expected) { try await manager.download(Sample.remoteFile()) }
+        #expect(failing.unmetered.value == [true] && folder.fileCount == 0)
+    }
+
     @Test func download_Fails_LeavesNothingBehind() async {
         remote.content.value = .failure(.fileNotFound)
         await #expect(throws: SanctuaryError.fileNotFound) { try await manager.download(Sample.remoteFile()) }
         #expect(folder.fileCount == 0)
     }
+}
+
+/// Loses the connection during a download, leaving Wi-Fi only holding transfers back or not.
+private final class FailingDownload: RemoteFileAccessor {
+    func folders(on server: URL, accessToken: String) async throws -> [String]? { nil }
+    func uploadThumbnail(
+        _ picture: Data, sha256: Data, of id: UUID, on server: URL, accessToken: String, unmeteredOnly: Bool
+    ) async throws {}
+    func thumbnail(of id: UUID, on server: URL, accessToken: String, unmeteredOnly: Bool) async throws -> Data? { nil }
+    let rule: FakeRule
+    let wifiGone: Bool
+    let unmetered = Shared<[Bool]>([])
+
+    init(rule: FakeRule, wifiGone: Bool) {
+        self.rule = rule
+        self.wifiGone = wifiGone
+    }
+
+    func download(
+        id: UUID, from server: URL, accessToken: String, to destination: URL, unmeteredOnly: Bool
+    ) async throws {
+        unmetered.change { $0.append(unmeteredOnly) }
+        rule.held.value = wifiGone
+        throw SanctuaryError.unreachable
+    }
+
+    private var unused: SanctuaryError { .fileNotFound }
+    func upload(
+        _ file: FileToUpload, from offset: Int64, checksum: FileChecksum, to server: URL, accessToken: String,
+        progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> RemoteFile { throw unused }
+    func uploadOffset(of id: UUID, on server: URL, accessToken: String) async throws -> Int64 { throw unused }
+    func list(after: UUID?, on server: URL, accessToken: String) async throws -> RemoteFilePage { throw unused }
+    func listDeleted(after: UUID?, on server: URL, accessToken: String) async throws -> RemoteFilePage {
+        throw unused
+    }
+    func delete(id: UUID, from server: URL, accessToken: String) async throws { throw unused }
+    func restore(id: UUID, on server: URL, accessToken: String) async throws { throw unused }
+    func erase(id: UUID, from server: URL, accessToken: String) async throws { throw unused }
+    func emptyDeleted(on server: URL, accessToken: String) async throws { throw unused }
 }

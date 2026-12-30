@@ -2,7 +2,7 @@ import SanctuaryScreenModels
 import SwiftUI
 
 struct DownloadView: View {
-    let download: FilesModel.Download
+    let download: TransferModel.Download
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -11,12 +11,16 @@ struct DownloadView: View {
                 Image(systemName: "checkmark.seal.fill")
                     .font(.largeTitle)
                     .foregroundStyle(.green)
-                Text("Identical to the file you backed up")
+                Text("Identical to what you backed up")
                     .font(.headline)
-                Text("\(download.file.name)\n\(sizeText(download.file.sizeBytes))")
+                Text(
+                    "\(download.item.files.map(\.name).joined(separator: ", "))\n"
+                        + sizeText(download.item.files.reduce(0) { $0 + $1.sizeBytes }))
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                ShareLink("Save or share", item: download.copy)
+                ShareLink(items: download.copies) {
+                    Text("Save or share")
+                }
                     .buttonStyle(.borderedProminent)
             }
             .padding()

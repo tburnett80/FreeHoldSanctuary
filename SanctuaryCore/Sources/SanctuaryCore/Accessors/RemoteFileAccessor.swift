@@ -3,10 +3,35 @@ import Foundation
 /// The files a user has on a FreeHold server.
 public protocol RemoteFileAccessor: Sendable {
     /// Safe to repeat with the same file. `progress` gets the fraction sent so far.
+    ///
+    /// To continue an upload, `offset` says how much the server has and `file.url` holds only what comes after it.
+    /// `checksum` is always that of the whole file.
     func upload(
-        _ file: FileToUpload, checksum: FileChecksum, to server: URL, accessToken: String,
+        _ file: FileToUpload, from offset: Int64, checksum: FileChecksum, to server: URL, accessToken: String,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws -> RemoteFile
+    /// How much of an upload the server has. Zero when there is nothing, or when it cannot continue uploads.
+    func uploadOffset(of id: UUID, on server: URL, accessToken: String) async throws -> Int64
     func list(after: UUID?, on server: URL, accessToken: String) async throws -> RemoteFilePage
-    func download(id: UUID, from server: URL, accessToken: String, to destination: URL) async throws
+    /// The folders that hold files. Nil from a server without folders.
+    func folders(on server: URL, accessToken: String) async throws -> [String]?
+    /// Keeps a small picture of a stored file, replacing any there is.
+    func uploadThumbnail(
+        _ picture: Data, sha256: Data, of id: UUID, on server: URL, accessToken: String, unmeteredOnly: Bool
+    ) async throws
+    /// Nil when the server has none.
+    func thumbnail(of id: UUID, on server: URL, accessToken: String, unmeteredOnly: Bool) async throws -> Data?
+    func download(
+        id: UUID, from server: URL, accessToken: String, to destination: URL, unmeteredOnly: Bool
+    ) async throws
+    /// Moves a file to Recently deleted. Does nothing when it is not there.
+    func delete(id: UUID, from server: URL, accessToken: String) async throws
+    /// Lists Recently deleted, page by page like `list`.
+    func listDeleted(after: UUID?, on server: URL, accessToken: String) async throws -> RemoteFilePage
+    /// Takes a file out of Recently deleted. Fails when it has been erased.
+    func restore(id: UUID, on server: URL, accessToken: String) async throws
+    /// Erases a file in Recently deleted for good. Does nothing when it is not there.
+    func erase(id: UUID, from server: URL, accessToken: String) async throws
+    /// Erases everything in Recently deleted.
+    func emptyDeleted(on server: URL, accessToken: String) async throws
 }

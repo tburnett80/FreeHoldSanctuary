@@ -32,8 +32,17 @@ public func errorText(for error: any Error) -> String? {
         "This file does not fit in your storage" + (limit.map { " (\(sizeText($0)))." } ?? ".")
     case .serverStorageFull:
         "The server's storage is full. Ask whoever runs the server."
+    case .invalidFolder:
+        "The server cannot use that folder name. Do not start or end a name with a dot or a space, and do not use "
+            + "< > : \" \\ | ? or *."
+    case .folderUnavailable:
+        "The server cannot use that folder, because a file has its name or it leads somewhere else. Choose another."
     case .uploadDamaged:
         "The server did not receive the file correctly. Nothing was lost. Try again."
+    case .uploadInProgress:
+        "The server is still receiving this file. Try again shortly."
+    case .uploadOffsetMismatch:
+        "The upload could not be continued. Try again."
     case .downloadDamaged:
         "The downloaded file is not identical to the one you uploaded, so it was not kept."
     case .fileNotFound:
@@ -42,6 +51,13 @@ public func errorText(for error: any Error) -> String? {
         "The server has a problem (\(status)). Try again later."
     case .deviceStorage:
         "The file could not be read or saved on this device. Check that there is enough free space."
+    case .photoAccessDenied:
+        "FreeHold is not allowed to use your photos. You can change that in Settings."
+    case .photoUnavailable:
+        "A photo or video could not be read or saved. If it is in iCloud, check your connection."
+    case .wifiRequired:
+        "Wi-Fi only is on, so photos and videos are not sent or fetched over mobile data or a hotspot. Connect to "
+            + "Wi-Fi, or turn it off in Settings."
     case .secureStorage:
         "Your sign-in could not be read or saved on this device. Unlock it and try again."
     }

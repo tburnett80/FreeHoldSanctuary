@@ -24,8 +24,11 @@ public struct TokenGrant: Equatable, Sendable {
     public let accessToken: String
     public let refreshToken: String?
     public let lifetimeSeconds: Double?
+    /// What the provider calls the user. Only for showing who is signed in.
+    public let userName: String?
 
-    public init(accessToken: String, refreshToken: String?, lifetimeSeconds: Double?) {
+    public init(accessToken: String, refreshToken: String?, lifetimeSeconds: Double?, userName: String? = nil) {
+        self.userName = userName
         self.accessToken = accessToken
         self.refreshToken = refreshToken
         self.lifetimeSeconds = lifetimeSeconds

@@ -6,7 +6,7 @@ struct RootView: View {
 
     var body: some View {
         if let server = setup.app.server {
-            FilesView(server: server, app: setup.app, model: setup.makeFilesModel())
+            MainView(server: server, setup: setup)
         } else {
             ConnectView(app: setup.app)
         }

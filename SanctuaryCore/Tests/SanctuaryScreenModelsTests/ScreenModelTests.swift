@@ -6,9 +6,17 @@ import Testing
 
 private let server = URL(string: "https://freehold.test")!
 
-private func remoteFile(_ name: String = "a.txt", id: UUID = UUID()) -> RemoteFile {
-    RemoteFile(id: id, name: name, contentType: "text/plain", sizeBytes: 5, sha256: Data(), uploadedAt: Date())
+private func remoteFile(
+    _ name: String = "a.txt", id: UUID = UUID(), group: UUID? = nil, month: String? = nil,
+    erased: Bool = false
+) -> RemoteFile {
+    RemoteFile(
+        id: id, name: name, contentType: name.hasSuffix(".mov") ? "video/quicktime" : "text/plain", sizeBytes: 5,
+        sha256: Data(), uploadedAt: Date(),
+        takenMonth: month, groupID: group, eraseAt: erased ? Date() : nil)
 }
+
+private let group = UUID()
 
 @MainActor
 private final class FakeAccountManager: AccountManager {
@@ -20,6 +28,10 @@ private final class FakeAccountManager: AccountManager {
     init(_ stored: Result<URL?, SanctuaryError> = .success(nil)) { self.stored = stored }
 
     nonisolated func currentServer() throws -> URL? { try stored.get() }
+    nonisolated func currentUser() throws -> String? {
+        _ = try stored.get()
+        return "tim"
+    }
     func signIn(to serverAddress: String) async throws -> URL {
         asked.append(serverAddress)
         return try answer.get()
@@ -32,23 +44,46 @@ private final class FakeBackupManager: BackupManager {
     var stored: Result<[RemoteFile], SanctuaryError> = .success([])
     var uploadError: SanctuaryError?
     var downloadError: SanctuaryError?
+    /// A file that arrives damaged.
+    var damaged: String?
     var uploaded: [UUID] = []
+    var dates: [Date?] = []
     var duringUpload: () async -> Void = {}
     nonisolated let discarded = AsyncStream<URL>.makeStream()
 
     func files() async throws -> [RemoteFile] { try stored.get() }
     func upload(_ file: FileToUpload, progress: @escaping @Sendable (Double) -> Void) async throws -> RemoteFile {
         uploaded.append(file.id)
+        sentFolders.append(file.folder)
+        dates.append(file.takenAt)
+        groups.append(file.groupID)
         progress(0.5)
         progress(0.25)
         await duringUpload()
         if let uploadError { throw uploadError }
-        return remoteFile(file.name, id: file.id)
+        return remoteFile(file.name, id: file.id, month: file.takenAt == nil ? nil : "1970-01")
     }
     func download(_ file: RemoteFile) async throws -> URL {
         if let downloadError { throw downloadError }
+        if file.name == damaged { throw SanctuaryError.downloadDamaged }
         return URL(fileURLWithPath: "/tmp/\(file.id)/\(file.name)")
     }
+    /// Answers, one for each look at the connection. False when they run out.
+    var held: [Bool] = []
+    func isHeldBack() async -> Bool { held.isEmpty ? false : held.removeFirst() }
+    /// What Photos gives for an item, and what the server already has, by name.
+    var library: [String: [FileToUpload]] = [:]
+    var already: [String: RemoteFile] = [:]
+    var groups: [UUID?] = []
+    var originalsError: SanctuaryError?
+    func originals(ofItem id: String) async throws -> [FileToUpload] {
+        if let originalsError { throw originalsError }
+        return library[id] ?? []
+    }
+    func existing(_ file: FileToUpload) async throws -> RemoteFile? { already[file.name] }
+    var folderList: Result<[String]?, SanctuaryError> = .success(nil)
+    var sentFolders: [String?] = []
+    func folders() async throws -> [String]? { try folderList.get() }
     nonisolated func discard(_ copy: URL) { discarded.continuation.yield(copy) }
 
     func allDiscarded() async -> [URL] {
@@ -60,9 +95,33 @@ private final class FakeBackupManager: BackupManager {
 }
 
 @MainActor
+private final class OnlyAccess: PhotoLibraryAccessor {
+    var allowed: PhotoAccess
+    /// What the user answers, when asked.
+    var answer: PhotoAccess
+    init(_ allowed: PhotoAccess, answer: PhotoAccess = .denied) {
+        self.allowed = allowed
+        self.answer = answer
+    }
+    nonisolated func access() -> PhotoAccess { MainActor.assumeIsolated { allowed } }
+    func requestAccess() async -> PhotoAccess {
+        allowed = answer
+        return answer
+    }
+    func items() async throws -> [PhotoItem] { [] }
+    func items(ids: [String]) async throws -> [PhotoItem] { [] }
+    func export(_ resource: PhotoResource, ofItem id: String, to destination: URL) async throws {}
+    func add(_ resources: [RestoredResource], takenAt: Date?) async throws -> String? { nil }
+    func thumbnail(ofItem id: String) async -> Data? { nil }
+    func remove(ids: [String]) async throws {}
+}
+
+@MainActor
 @Suite struct AppModelTests {
     @Test func start_WithAccount_IsSignedIn() {
         #expect(AppModel(accounts: FakeAccountManager(.success(server))).server == server)
+        #expect(AppModel(accounts: FakeAccountManager(.success(server))).userName() == "tim")
+        #expect(AppModel(accounts: FakeAccountManager(.failure(.secureStorage))).userName() == nil)
         let broken = AppModel(accounts: FakeAccountManager(.failure(.secureStorage)))
         #expect(broken.server == nil && broken.message != nil)
     }
@@ -113,56 +172,55 @@ private final class FakeBackupManager: BackupManager {
 }
 
 @MainActor
-@Suite struct FilesModelTests {
+@Suite struct TransferModelTests {
     private let backup = FakeBackupManager()
     private let picked = FileToUpload(url: URL(fileURLWithPath: "/tmp/x/a.txt"), name: "a.txt", contentType: "x")
 
-    private func model(onExpired: @escaping @MainActor () -> Void = {}) -> FilesModel {
-        FilesModel(backup: backup, onSignInExpired: onExpired)
+    private func model(
+        access: PhotoAccess = .full, answer: PhotoAccess = .denied,
+        onExpired: @escaping @MainActor () -> Void = {}
+    ) -> TransferModel {
+        backup.library["p"] = [picked]
+        return TransferModel(backup: backup, photos: OnlyAccess(access, answer: answer), onSignInExpired: onExpired) {
+            await Task.yield()
+        }
     }
 
-    @Test func load_FailsAfterSuccess_KeepsTheListAndSaysSo() async {
+    @Test func upload_Succeeds_SaysWhereItIs() async {
         let model = model()
-        backup.stored = .success([remoteFile()])
-        await model.load()
-        backup.stored = .failure(.unreachable)
-        await model.load()
-        #expect(model.files.count == 1 && model.message != nil && !model.isLoading)
-    }
-
-    @Test func load_SignInExpired_GoesBackToSigningIn() async {
-        var expired = false
-        let model = model { expired = true }
-        backup.stored = .failure(.signInExpired)
-        await model.load()
-        #expect(expired && model.message == nil)
-    }
-
-    @Test func upload_Succeeds_IsListedFirst() async {
-        let model = model()
-        backup.stored = .success([remoteFile("old")])
-        await model.load()
         backup.duringUpload = { [backup] in
             #expect(!model.canUpload && model.isSending)
             // A second pick must not start while one is running.
-            await model.uploadPicked { Issue.record("Picked twice."); return nil }
+            await model.uploadPicked(libraryID: "p")
             #expect(backup.uploaded.count == 1)
             while model.upload != .sending(self.picked, fraction: 0.5) { await Task.yield() }
         }
-        await model.uploadPicked { self.picked }
-        #expect(model.files.map(\.name) == ["a.txt", "old"] && model.canUpload)
+        await model.uploadPicked(libraryID: "p")
+        #expect(model.message?.contains("No date") == true && model.canUpload)
+        backup.duringUpload = {}
+        backup.library["known"] = [original("a.txt")]
+        await model.uploadPicked(libraryID: "known")
+        #expect(model.message?.contains("month it was taken") == true)
+    }
+
+    @Test func upload_SignInExpired_GoesBackToSigningIn() async {
+        var expired = false
+        let model = model { expired = true }
+        backup.uploadError = .signInExpired
+        await model.uploadPicked(libraryID: "p")
+        #expect(expired && model.message == nil)
     }
 
     @Test func upload_FailsThenRetried_UsesTheSameFile() async {
         let model = model()
         backup.uploadError = .unreachable
-        await model.uploadPicked { self.picked }
+        await model.uploadPicked(libraryID: "p")
         #expect(model.upload == .failed(picked) && model.message != nil && !model.isSending)
 
         backup.uploadError = nil
         await model.retryUpload()
         #expect(backup.uploaded == [picked.id, picked.id])
-        #expect(model.upload == .none && model.files.map(\.id) == [picked.id])
+        #expect(model.upload == .none)
         await model.retryUpload()
         #expect(backup.uploaded.count == 2)
     }
@@ -170,7 +228,7 @@ private final class FakeBackupManager: BackupManager {
     @Test func upload_FailedAndDiscarded_RemovesTheCopy() async {
         let model = model()
         backup.uploadError = .fileTooLarge(limitBytes: 1_073_741_824)
-        await model.uploadPicked { self.picked }
+        await model.uploadPicked(libraryID: "p")
         #expect(model.message?.contains("1 GB") == true)
         model.discardUpload()
         model.discardUpload()
@@ -178,30 +236,240 @@ private final class FakeBackupManager: BackupManager {
         #expect(await backup.allDiscarded() == [picked.url])
     }
 
-    @Test func upload_NothingUsablePicked_SaysSo() async {
+    @Test func upload_OriginalsNotReadable_SendsNothing() async {
         let model = model()
-        await model.uploadPicked { nil }
-        #expect(model.canUpload && model.message != nil)
-        model.message = nil
-        await model.uploadPicked { throw CancellationError() }
-        #expect(model.canUpload && model.message == nil && backup.uploaded.isEmpty)
+        backup.originalsError = .photoUnavailable
+        await model.uploadPicked(libraryID: "p")
+        #expect(model.canUpload && model.message != nil && backup.uploaded.isEmpty)
     }
 
-    @Test func download_DoneWith_RemovesTheCopy() async {
+    private func original(_ name: String) -> FileToUpload {
+        FileToUpload(
+            url: URL(fileURLWithPath: "/tmp/\(name)/\(name)"), name: name, contentType: "x",
+            takenAt: Date(timeIntervalSince1970: 1))
+    }
+
+    @Test func upload_SeenInPhotos_SendsTheOriginals() async {
         let model = model()
-        let file = remoteFile()
-        await model.download(file)
-        let copy = model.download!.copy
-        #expect(model.download?.id == file.id && model.downloading == nil)
+        let files = [original("IMG_1.HEIC"), original("IMG_1.MOV")]
+        backup.library["a"] = files
+        await model.uploadPicked(libraryID: "a")
+        #expect(backup.uploaded == files.map(\.id))
+        #expect(model.message?.hasPrefix("IMG_1.HEIC is backed up, under the month") == true)
+    }
+
+    @Test(arguments: [PhotoAccess.denied, .notAsked])
+    func upload_PhotosNotAllowed_SendsNothingAndSaysWhy(access: PhotoAccess) async {
+        let model = model(access: access)
+        await model.uploadPicked(libraryID: "p")
+        #expect(backup.uploaded.isEmpty && model.canUpload && model.needsAccess == nil)
+        #expect(model.message?.contains("not allowed to see your photos") == true)
+    }
+
+    @Test func upload_NeverAskedAndAllowed_SendsTheOriginals() async {
+        let model = model(access: .notAsked, answer: .full)
+        await model.uploadPicked(libraryID: "p")
+        #expect(backup.uploaded == [picked.id])
+    }
+
+    @Test func upload_NotAmongTheAllowed_AsksAndSendsOnceChosen() async {
+        let model = model(access: .limited)
+        await model.uploadPicked(libraryID: "a")
+        #expect(model.needsAccess == "a" && model.message == nil && model.canUpload && backup.uploaded.isEmpty)
+
+        await model.allowAndUpload("a") { [backup, picked] in backup.library["a"] = [picked] }
+        #expect(model.needsAccess == nil && backup.uploaded == [picked.id])
+    }
+
+    @Test func upload_StillNotAllowedAfterChoosing_SendsNothingAndSaysWhy() async {
+        let model = model(access: .limited)
+        await model.uploadPicked(libraryID: "a")
+        await model.allowAndUpload("a") {}
+        #expect(backup.uploaded.isEmpty && model.needsAccess == nil && model.canUpload)
+        #expect(model.message?.contains("Nothing was uploaded") == true)
+    }
+
+    @Test(arguments: [(PhotoAccess.full, String?.some("a")), (.limited, nil)])
+    func upload_ItemThatCannotBeAllowed_SendsNothing(access: PhotoAccess, id: String?) async {
+        let model = model(access: access)
+        await model.uploadPicked(libraryID: id)
+        #expect(backup.uploaded.isEmpty && model.needsAccess == nil)
+        #expect(model.message?.contains("Nothing was uploaded") == true)
+    }
+
+    @Test func allowAndUpload_WhileSending_ShowsNothing() async {
+        let model = model()
+        backup.duringUpload = {
+            await model.allowAndUpload("a") { Issue.record("Asked while sending.") }
+        }
+        await model.uploadPicked(libraryID: "p")
+        #expect(backup.uploaded == [picked.id])
+    }
+
+    @Test func upload_AlreadyThere_IsNotSentAndSaysSo() async {
+        let model = model()
+        backup.already["a.txt"] = remoteFile()
+        await model.uploadPicked(libraryID: "p")
+        #expect(backup.uploaded.isEmpty && model.upload == .none)
+        #expect(model.message?.contains("already backed up") == true)
+        #expect(await backup.allDiscarded() == [picked.url])
+    }
+
+    @Test func upload_InRecentlyDeleted_IsNotSentAndSaysWhere() async {
+        let model = model()
+        backup.already["a.txt"] = remoteFile(erased: true)
+        await model.uploadPicked(libraryID: "p")
+        #expect(backup.uploaded.isEmpty && model.message?.contains("Recently deleted") == true)
+    }
+
+    @Test func upload_HalfOfALivePhotoThere_SendsTheOtherIntoItsGroup() async {
+        let model = model()
+        backup.library["a"] = [original("IMG_1.HEIC"), original("IMG_1.MOV")]
+        backup.already["IMG_1.HEIC"] = remoteFile(group: group)
+        await model.uploadPicked(libraryID: "a")
+        #expect(backup.groups == [group])
+    }
+
+    @Test func upload_SecondPartFails_RetriesOnlyThatOne() async {
+        let model = model()
+        let files = [original("IMG_1.HEIC"), original("IMG_1.MOV")]
+        backup.library["a"] = files
+        backup.duringUpload = { [backup] in
+            backup.uploadError = backup.uploaded.count == 2 ? .serverStorageFull : nil
+        }
+        await model.uploadPicked(libraryID: "a")
+        #expect(model.upload == .failed(files[1]))
+
+        backup.duringUpload = {}
+        backup.uploadError = nil
+        await model.retryUpload()
+        #expect(backup.uploaded == [files[0].id, files[1].id, files[1].id] && model.upload == .none)
+    }
+
+    @Test func upload_WithoutWiFi_WaitsAndThenGoes() async {
+        let model = model()
+        backup.held = [true, true, false]
+        await model.uploadPicked(libraryID: "p")
+        #expect(backup.held.isEmpty && backup.uploaded == [picked.id] && model.upload == .none)
+    }
+
+    @Test func upload_GivenUpWhileWaiting_IsNotSent() async {
+        let model = model()
+        backup.held = Array(repeating: true, count: 10_000)
+        let sending = Task { await model.uploadPicked(libraryID: "p") }
+        while model.upload != .waitingForWiFi(picked) { await Task.yield() }
+        #expect(!model.isSending && !model.canUpload)
+        model.discardUpload()
+        await sending.value
+        #expect(model.upload == .none && backup.uploaded.isEmpty)
+        #expect(await backup.allDiscarded() == [picked.url])
+    }
+
+    @Test func upload_WiFiLostOnTheWay_WaitsAndGoesOn() async {
+        let model = model()
+        backup.uploadError = .unreachable
+        // There at the start, gone when the upload fails, and back after one wait.
+        backup.held = [false, true, true, false]
+        backup.duringUpload = { [backup] in
+            if backup.uploaded.count == 2 { backup.uploadError = nil }
+        }
+        await model.uploadPicked(libraryID: "p")
+        #expect(backup.uploaded == [picked.id, picked.id] && model.upload == .none)
+    }
+
+    @Test func upload_ServerWithFolders_AsksWhereAndSendsThere() async {
+        let model = model()
+        backup.folderList = .success(["2026", "2026/12", "Undated", "Family", "2026/Scans"])
+        var files = [original("IMG_1.HEIC"), original("IMG_1.MOV")]
+        // The middle of a month, so it is the same month in every time zone.
+        files[0].takenAt = Date(timeIntervalSince1970: 1_300_000)
+        backup.library["a"] = files
+        await model.uploadPicked(libraryID: "a")
+        #expect(model.upload == .choosingFolder && !model.canUpload && !model.isSending)
+        #expect(model.choice?.month == "1970/01" && model.choice?.folders == ["Family", "2026/Scans"])
+        #expect(backup.uploaded.isEmpty)
+
+        await model.sendPicked(to: " Family/Scans/ ")
+        #expect(backup.sentFolders == ["Family/Scans", "Family/Scans"] && model.choice == nil)
+        #expect(model.message == "IMG_1.HEIC is backed up, in Family/Scans.")
+    }
+
+    @Test(arguments: [String?.none, "  "])
+    func sendPicked_NoFolder_FilesByMonth(folder: String?) async {
+        let model = model()
+        backup.folderList = .success([])
+        await model.uploadPicked(libraryID: "p")
+        #expect(model.choice?.month == "Undated")
+        await model.sendPicked(to: folder)
+        #expect(backup.sentFolders == [nil] && model.message?.contains("No date") == true)
+        await model.sendPicked(to: folder)
+        #expect(backup.uploaded.count == 1)
+    }
+
+    @Test func cancelChoice_SendsNothingAndKeepsNoCopy() async {
+        let model = model()
+        backup.folderList = .success([])
+        await model.uploadPicked(libraryID: "p")
+        model.cancelChoice()
+        model.cancelChoice()
+        #expect(model.upload == .none && model.choice == nil && backup.uploaded.isEmpty)
+        #expect(await backup.allDiscarded() == [picked.url])
+    }
+
+    @Test(arguments: [SanctuaryError.invalidFolder, .folderUnavailable])
+    func upload_FolderRefused_AsksAgainAndSaysWhy(error: SanctuaryError) async {
+        let model = model()
+        backup.folderList = .success([])
+        await model.uploadPicked(libraryID: "p")
+        backup.uploadError = error
+        await model.sendPicked(to: ".bad")
+        #expect(model.upload == .choosingFolder && model.choice?.problem == errorText(for: error))
+        #expect(model.message == nil)
+
+        backup.uploadError = nil
+        await model.sendPicked(to: "Good")
+        #expect(model.upload == .none && backup.sentFolders == [".bad", "Good"])
+    }
+
+    @Test func upload_AlreadyThereInAFolder_DoesNotAskAndSaysWhere() async {
+        let model = model()
+        backup.folderList = .success([])
+        backup.already["a.txt"] = RemoteFile(
+            id: UUID(), name: "a.txt", contentType: "x", sizeBytes: 5, sha256: Data(), uploadedAt: Date(),
+            folder: "Family")
+        await model.uploadPicked(libraryID: "p")
+        #expect(model.choice == nil && backup.uploaded.isEmpty)
+        #expect(model.message == "a.txt is already backed up, in Family, so it was not sent again.")
+    }
+
+    @Test func upload_FoldersCannotBeRead_SendsNothingAndKeepsNoCopy() async {
+        let model = model()
+        backup.folderList = .failure(.unreachable)
+        await model.uploadPicked(libraryID: "p")
+        #expect(model.upload == .none && model.message != nil && backup.uploaded.isEmpty)
+        #expect(await backup.allDiscarded() == [picked.url])
+    }
+
+    private let livePhoto = BackedUpItem.grouping([
+        remoteFile("a.heic", group: group), remoteFile("a.mov", group: group),
+    ])[0]
+
+    @Test func save_DoneWith_RemovesEveryCopy() async {
+        let model = model()
+        await model.save(livePhoto)
+        let copies = model.download!.copies
+        #expect(copies.map(\.lastPathComponent).sorted() == ["a.heic", "a.mov"])
+        #expect(model.download?.id == livePhoto.id && model.downloading == nil)
         model.download = nil
-        #expect(await backup.allDiscarded() == [copy])
+        #expect(await backup.allDiscarded() == copies)
     }
 
-    @Test func download_Damaged_SaysSo() async {
+    @Test func save_OneFileDamaged_OffersNothingAndKeepsNoCopy() async {
         let model = model()
-        backup.downloadError = .downloadDamaged
-        await model.download(remoteFile())
+        backup.damaged = "a.mov"
+        await model.save(livePhoto)
         #expect(model.download == nil && model.message != nil && model.downloading == nil)
+        #expect(await backup.allDiscarded().count == 1)
     }
 }
 
@@ -214,7 +482,9 @@ private final class FakeBackupManager: BackupManager {
             SanctuaryError.userLimitReached(limitBytes: nil), SanctuaryError.userLimitReached(limitBytes: 1),
             SanctuaryError.serverStorageFull, SanctuaryError.uploadDamaged, SanctuaryError.downloadDamaged,
             SanctuaryError.fileNotFound, SanctuaryError.serverFailed(status: 500), SanctuaryError.deviceStorage,
-            SanctuaryError.secureStorage, URLError(.badURL),
+            SanctuaryError.secureStorage, SanctuaryError.uploadInProgress,
+            SanctuaryError.uploadOffsetMismatch(offset: 1), SanctuaryError.photoAccessDenied,
+            SanctuaryError.photoUnavailable, SanctuaryError.wifiRequired, URLError(.badURL),
         ]
         let texts = errors.compactMap { errorText(for: $0) }
         #expect(Set(texts).count == errors.count)
