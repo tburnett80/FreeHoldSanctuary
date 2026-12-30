@@ -38,4 +38,40 @@ public enum SanctuaryError: Error, Equatable, Sendable {
     case photoUnavailable
     /// The account could not be read from or saved to secure storage.
     case secureStorage
+    /// Whether to encrypt has not been settled, or the private key is not here.
+    case encryptionNotSetUp
+    /// Encrypted for this account, but not by someone holding its private key.
+    case notFromThisKey
+    /// The text is not an `age` private key.
+    case invalidKey
+    /// The private key is not the one of this account.
+    case wrongKey
+    /// The backup of the key is locked to a password.
+    case passwordNeeded
+    /// The password does not open the backup, or the backup is damaged.
+    case wrongPassword
+    /// The account has files or a key already, so encryption cannot be turned on.
+    case encryptionNotPossible
+    /// This device encrypts, and the server says the account has no key.
+    case encryptionKeyMissingOnServer
+    /// The content could not be decrypted: it is damaged, or made for another key.
+    case decryptionFailed
+    /// The app may not see all of the contacts or calendar.
+    case recordsAccessDenied
+    /// A contact or calendar entry could not be read or saved on this device.
+    case recordUnavailable
+    case recordTooLarge
+    case syncNotSupported
+    /// Another device turned encryption on, so nothing may be sent in the clear.
+    case encryptionRequired
+    /// An admin has not yet let this account use the server.
+    case accountPending
+    case accountDeclined
+    case accountRemoved
+    /// Files were stored while encryption was being turned on, and have no tag yet.
+    case contentTagsMissing
+    /// The server is still encrypting the account or moving it to another key.
+    case keyChangeUnderWay
+    /// The change to the key has finished or been cancelled since this device last looked.
+    case keyChangeMovedOn
 }

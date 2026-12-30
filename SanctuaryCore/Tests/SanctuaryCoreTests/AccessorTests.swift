@@ -167,13 +167,14 @@ final class StubProtocol: URLProtocol {
     @Test(arguments: [
         (idToken(#"{"preferred_username":"tim","email":"t@example.test"}"#), String?.some("tim")),
         (idToken(#"{"email":"t@example.test","name":"T"}"#), "t@example.test"),
-        (idToken(#"{"name":"T"}"#), "T"), (idToken(#"{"sub":"1"}"#), nil), ("nonsense", nil), ("a.%%.c", nil),
+        (idToken(#"{"name":"T"}"#), "T"), (idToken(#"{"sub":"1"}"#), nil), (idToken(#"{"iss":"https://id.test","sub":"1"}"#), nil), ("nonsense", nil), ("a.%%.c", nil),
     ])
     func refresh_IDToken_SaysWhoIsSignedIn(token: String, name: String?) async throws {
         let (http, endpoint) = StubProtocol.client { _ in (200, #"{"access_token":"a","id_token":"\#(token)"}"#) }
         let grant = try await OpenIDProviderAccessor(http: http).refresh(
             token: "r", clientID: "app", at: provider(endpoint))
         #expect(grant.userName == name)
+            #expect(grant.identity == (token.contains(Self.idToken(#"{"iss":"https://id.test","sub":"1"}"#)) ? "https://id.test 1" : nil))
     }
 
     @Test func revoke_Refused_Fails() async throws {
@@ -283,7 +284,7 @@ final class StubProtocol: URLProtocol {
             return (status, "")
         }
         let accepted = (try? await HTTPRemoteFileAccessor(http: http).uploadThumbnail(
-            Data("p".utf8), sha256: Data([1, 2]), of: Self.id, on: server, accessToken: "s", unmeteredOnly: true))
+            SealedRecord(content: Data("p".utf8)), sha256: Data([1, 2]), of: Self.id, on: server, accessToken: "s", unmeteredOnly: true))
             != nil
         #expect(accepted == stored)
         #expect(sent.value?.httpMethod == "PUT" && sent.value?.url?.path().hasSuffix("/thumbnail") == true)
@@ -295,7 +296,18 @@ final class StubProtocol: URLProtocol {
         let (http, server) = StubProtocol.client { _ in (status, status == 200 ? "p" : "") }
         let picture = try await HTTPRemoteFileAccessor(http: http).thumbnail(
             of: Self.id, on: server, accessToken: "s", unmeteredOnly: false)
-        #expect(picture == expected)
+        #expect(picture?.content == expected)
+    }
+
+    @Test(arguments: [204, 404])
+    func deleteThumbnail_GoneOrNot_IsDone(status: Int) async throws {
+        let sent = Shared<URLRequest?>(nil)
+        let (http, server) = StubProtocol.client { request in
+            sent.value = request
+            return (status, "")
+        }
+        try await HTTPRemoteFileAccessor(http: http).deleteThumbnail(of: Self.id, on: server, accessToken: "s")
+        #expect(sent.value?.httpMethod == "DELETE" && sent.value?.url?.path().hasSuffix("/thumbnail") == true)
     }
 
     @Test func thumbnail_ServerFails_Throws() async {
@@ -369,6 +381,7 @@ final class StubProtocol: URLProtocol {
         await #expect(throws: expected) { try await upload { _ in (status, body) } }
     }
 
+    #if canImport(Darwin)
     @Test(arguments: [(true, false), (false, true)])
     func download_WiFiOnly_RefusesMobileData(unmeteredOnly: Bool, allowsExpensive: Bool) async throws {
         let allowed = Shared<Bool?>(nil)
@@ -384,6 +397,7 @@ final class StubProtocol: URLProtocol {
         #expect(allowed.value == allowsExpensive)
         #expect(try Data(contentsOf: copy) == Data("content".utf8))
     }
+    #endif
 
     @Test func list_WithAfter_AsksForThatPage() async throws {
         let query = Shared<String?>(nil)

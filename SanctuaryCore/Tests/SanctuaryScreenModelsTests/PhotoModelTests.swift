@@ -353,6 +353,27 @@ struct PhotoLibraryModelTests {
         #expect(model.message == errorText(for: SanctuaryError.unreachable))
     }
 
+    @Test func copiesNote_SaysHowManyWillGo() {
+        func plan(_ groups: [UInt8]) -> RemovalPlan {
+            var plan = RemovalPlan()
+            plan.candidates = groups.enumerated().map { position, group in
+                .init(
+                    id: "\(position)", changedAt: nil,
+                    checksums: [FileChecksum(sizeBytes: 1, sha256: Data([group]))])
+            }
+            return plan
+        }
+        #expect(PhotoLibraryModel.copiesNote(plan([1, 2])) == "")
+        #expect(PhotoLibraryModel.copiesNote(plan([1, 1]))
+            == "This photo is on your iPhone twice. Both copies will be removed.")
+        #expect(PhotoLibraryModel.copiesNote(plan([1, 1, 1]))
+            == "This photo is on your iPhone 3 times. All 3 copies will be removed.")
+        #expect(PhotoLibraryModel.copiesNote(plan([1, 1, 2]))
+            == "1 photo is on your iPhone more than once. Every copy will be removed.")
+        #expect(PhotoLibraryModel.copiesNote(plan([1, 1, 2, 2]))
+            == "2 photos are on your iPhone more than once. Every copy will be removed.")
+    }
+
     @Test func planRemoval_NothingCanGo_SaysWhy() async {
         files.stored.value = .success([photo("2026-12", at: 3)])
         var plan = RemovalPlan()

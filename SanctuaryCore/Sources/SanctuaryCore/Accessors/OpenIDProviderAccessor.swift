@@ -90,25 +90,34 @@ public struct OpenIDProviderAccessor: IdentityProviderAccessor {
         }
         return TokenGrant(
             accessToken: body.access_token, refreshToken: body.refresh_token, lifetimeSeconds: body.expires_in,
-            userName: body.id_token.flatMap(Self.userName))
+            userName: body.id_token.flatMap(Self.claims)?.userName,
+            identity: body.id_token.flatMap(Self.claims)?.identity)
     }
 
-    /// The user's name in an ID token. The signature is not checked: the token came straight from the provider,
-    /// and the name is only shown, never trusted for access.
-    private static func userName(in idToken: String) -> String? {
-        struct Claims: Decodable {
-            let preferred_username: String?
-            let email: String?
-            let name: String?
+    private struct Claims: Decodable {
+        let iss: String?
+        let sub: String?
+        let preferred_username: String?
+        let email: String?
+        let name: String?
+
+        var userName: String? { preferred_username ?? email ?? name }
+
+        var identity: String? {
+            guard let iss, let sub else { return nil }
+            return "\(iss) \(sub)"
         }
+    }
+
+    /// What an ID token says. The signature is not checked: the token came straight from the provider, and what it
+    /// says only tells this device's accounts apart and names them. It is never trusted for access.
+    private static func claims(in idToken: String) -> Claims? {
         let parts = idToken.split(separator: ".")
         guard parts.count == 3 else { return nil }
         var payload = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
-        guard let data = Data(base64Encoded: payload),
-            let claims = try? JSONDecoder().decode(Claims.self, from: data)
-        else { return nil }
-        return claims.preferred_username ?? claims.email ?? claims.name
+        guard let data = Data(base64Encoded: payload) else { return nil }
+        return try? JSONDecoder().decode(Claims.self, from: data)
     }
 
     private static func form(_ fields: [(String, String)], to endpoint: URL) -> URLRequest {

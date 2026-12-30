@@ -7,8 +7,8 @@ import FoundationNetworking
 public struct HTTPRemoteFileAccessor: RemoteFileAccessor {
     private struct FileBody: Decodable {
         let id: UUID
-        let name: String
-        let contentType: String
+        let name: String?
+        let contentType: String?
         let sizeBytes: Int64
         let sha256: Data
         let uploadedAt: String
@@ -17,6 +17,10 @@ public struct HTTPRemoteFileAccessor: RemoteFileAccessor {
         let eraseAt: String?
         let hasThumbnail: Bool?
         let folder: String?
+        let contentTag: String?
+        let key: String?
+        let info: Data?
+        let editOf: UUID?
     }
 
     private struct FoldersBody: Decodable {
@@ -52,22 +56,33 @@ public struct HTTPRemoteFileAccessor: RemoteFileAccessor {
     ) async throws -> RemoteFile {
         var request = Self.request(Self.address(of: file.id, on: server), accessToken)
         request.httpMethod = "PUT"
-        request.setValue(file.contentType, forHTTPHeaderField: "Content-Type")
         request.setValue(
             "sha-256=:\(checksum.sha256.base64EncodedString()):", forHTTPHeaderField: "Content-Digest")
-        request.setValue(
-            "attachment; filename*=UTF-8''\(PercentEncoding.encode(file.name))",
-            forHTTPHeaderField: "Content-Disposition")
-        if let takenAt = file.takenAt {
-            let style = Date.ISO8601FormatStyle(timeZoneSeparator: .colon, timeZone: timeZone)
-                .year().month().day().time(includingFractionalSeconds: false).timeZone(separator: .colon)
-            request.setValue(takenAt.formatted(style), forHTTPHeaderField: "FreeHold-Taken-At")
-        }
         if let groupID = file.groupID {
             request.setValue(groupID.uuidString, forHTTPHeaderField: "FreeHold-Group")
         }
-        if let folder = file.folder {
-            request.setValue(PercentEncoding.encode(folder), forHTTPHeaderField: "FreeHold-Folder")
+        if let editOf = file.editOf {
+            request.setValue(editOf.uuidString, forHTTPHeaderField: "FreeHold-Edit-Of")
+        }
+        if let key = file.key, let info = file.info, let tag = file.contentTag {
+            // The name, type, date and folder go encrypted, so the server is told none of them.
+            request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+            request.setValue(key, forHTTPHeaderField: "FreeHold-Key")
+            request.setValue(info.base64EncodedString(), forHTTPHeaderField: "FreeHold-Info")
+            request.setValue(tag.hex, forHTTPHeaderField: "FreeHold-Content-Tag")
+        } else {
+            request.setValue(file.contentType, forHTTPHeaderField: "Content-Type")
+            request.setValue(
+                "attachment; filename*=UTF-8''\(PercentEncoding.encode(file.name))",
+                forHTTPHeaderField: "Content-Disposition")
+            if let takenAt = file.takenAt {
+                let style = Date.ISO8601FormatStyle(timeZoneSeparator: .colon, timeZone: timeZone)
+                    .year().month().day().time(includingFractionalSeconds: false).timeZone(separator: .colon)
+                request.setValue(takenAt.formatted(style), forHTTPHeaderField: "FreeHold-Taken-At")
+            }
+            if let folder = file.folder {
+                request.setValue(PercentEncoding.encode(folder), forHTTPHeaderField: "FreeHold-Folder")
+            }
         }
         if offset > 0 {
             request.setValue(String(offset), forHTTPHeaderField: Self.offsetHeader)
@@ -111,13 +126,18 @@ public struct HTTPRemoteFileAccessor: RemoteFileAccessor {
     }
 
     public func uploadThumbnail(
-        _ picture: Data, sha256: Data, of id: UUID, on server: URL, accessToken: String, unmeteredOnly: Bool
+        _ picture: SealedRecord, sha256: Data, of id: UUID, on server: URL, accessToken: String, unmeteredOnly: Bool
     ) async throws {
         var request = Self.request(Self.address(of: id, on: server).appending(path: "thumbnail"), accessToken)
         request.httpMethod = "PUT"
-        request.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
+        request.setValue(
+            picture.key == nil ? "image/jpeg" : "application/octet-stream", forHTTPHeaderField: "Content-Type")
+        if let key = picture.key, let code = picture.code {
+            request.setValue(key, forHTTPHeaderField: "FreeHold-Key")
+            request.setValue(code, forHTTPHeaderField: "FreeHold-Code")
+        }
         request.setValue("sha-256=:\(sha256.base64EncodedString()):", forHTTPHeaderField: "Content-Digest")
-        request.httpBody = picture
+        request.httpBody = picture.content
         #if canImport(Darwin)
         request.allowsExpensiveNetworkAccess = !unmeteredOnly
         #endif
@@ -127,17 +147,24 @@ public struct HTTPRemoteFileAccessor: RemoteFileAccessor {
         }
     }
 
-    public func thumbnail(of id: UUID, on server: URL, accessToken: String, unmeteredOnly: Bool) async throws -> Data? {
+    public func thumbnail(of id: UUID, on server: URL, accessToken: String, unmeteredOnly: Bool) async throws
+        -> SealedRecord?
+    {
         var request = Self.request(Self.address(of: id, on: server).appending(path: "thumbnail"), accessToken)
         #if canImport(Darwin)
         request.allowsExpensiveNetworkAccess = !unmeteredOnly
         #endif
-        let (data, status) = try await http.data(for: request)
+        let (data, status, headers) = try await http.data(for: request, reading: ["FreeHold-Key", "FreeHold-Code"])
         switch status {
-        case 200: return data
+        case 200: return SealedRecord(content: data, key: headers["FreeHold-Key"], code: headers["FreeHold-Code"])
         case 404: return nil
         default: throw Self.error(status, data)
         }
+    }
+
+    public func deleteThumbnail(of id: UUID, on server: URL, accessToken: String) async throws {
+        let address = Self.address(of: id, on: server).appending(path: "thumbnail")
+        try await send("DELETE", address, accessToken, accepting: [204, 404])
     }
 
     public func listDeleted(after: UUID?, on server: URL, accessToken: String) async throws -> RemoteFilePage {
@@ -161,7 +188,9 @@ public struct HTTPRemoteFileAccessor: RemoteFileAccessor {
         id: UUID, from server: URL, accessToken: String, to destination: URL, unmeteredOnly: Bool
     ) async throws {
         var request = Self.request(Self.address(of: id, on: server), accessToken)
+        #if canImport(Darwin)
         request.allowsExpensiveNetworkAccess = !unmeteredOnly
+        #endif
         let status = try await http.download(for: request, to: destination)
         guard status == 200 else {
             throw Self.error(status, Data())
@@ -218,26 +247,30 @@ public struct HTTPRemoteFileAccessor: RemoteFileAccessor {
     }
 
     private static func file(from body: FileBody) throws -> RemoteFile {
-        guard let uploadedAt = date(from: body.uploadedAt) else {
+        guard let uploadedAt = ServerDate.parse(body.uploadedAt) else {
             throw SanctuaryError.notAFreeHoldServer
         }
-        return RemoteFile(
-            id: body.id, name: body.name, contentType: body.contentType, sizeBytes: body.sizeBytes,
-            sha256: body.sha256, uploadedAt: uploadedAt, takenAt: body.takenAt.flatMap(date),
+        var file = RemoteFile(
+            id: body.id, name: body.name ?? "", contentType: body.contentType ?? "application/octet-stream", sizeBytes: body.sizeBytes,
+            sha256: body.sha256, uploadedAt: uploadedAt, takenAt: body.takenAt.flatMap(ServerDate.parse),
             // The text starts with the date where the photo was taken.
             takenMonth: body.takenAt.map { String($0.prefix(7)) }, groupID: body.groupId,
-            eraseAt: body.eraseAt.flatMap(date), hasThumbnail: body.hasThumbnail, folder: body.folder)
-    }
-
-    /// The server sends up to seven decimals, which the system parser does not accept. Whole seconds are enough.
-    private static func date(from text: String) -> Date? {
-        let wholeSeconds = text.replacingOccurrences(of: #"\.\d+"#, with: "", options: .regularExpression)
-        return try? Date(wholeSeconds, strategy: .iso8601)
+            eraseAt: body.eraseAt.flatMap(ServerDate.parse), hasThumbnail: body.hasThumbnail, folder: body.folder, contentTag: body.contentTag.flatMap { Data(hex: $0) })
+        file.key = body.key
+        file.info = body.info
+        file.editOf = body.editOf
+        return file
     }
 
     private static func error(_ status: Int, _ body: Data) -> SanctuaryError {
         let problem = try? JSONDecoder().decode(ProblemBody.self, from: body)
         return switch (status, problem?.code) {
+        case (_, "approval_pending"): .accountPending
+        case (_, "encryption_required"): .encryptionRequired
+        case (_, "wrong_key"): .wrongKey
+        case (_, "encryption_in_progress"): .keyChangeUnderWay
+        case (_, "access_declined"): .accountDeclined
+        case (_, "access_removed"): .accountRemoved
         case (401, _), (403, _): .signInExpired
         case (404, _): .fileNotFound
         // A proxy in front of the server can also refuse a large file, without a code.

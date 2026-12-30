@@ -27,7 +27,9 @@ if [ "$mode" = all ]; then
     fi
 fi
 
-# The repository is read-only. Builds are kept in a volume, so the next run is faster.
+# A volume left from an earlier version of the code can crash the tests, so each run starts with a new one.
+docker volume rm -f sanctuary-build >/dev/null
+# The repository is read-only. The build goes in a volume, apart from it.
 exec docker run --rm --init "${services[@]}" \
     -v "$PWD":/repo:ro \
     -v sanctuary-build:/build \

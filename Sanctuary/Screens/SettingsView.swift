@@ -5,6 +5,10 @@ struct SettingsView: View {
     let server: URL
     let app: AppModel
     let backup: PhotoBackupModel
+    let encryption: EncryptionModel
+    let contacts: SyncModel
+    let events: SyncModel
+    let usage: UsageModel
     @State private var userName: String?
     @State private var asksToSignOut = false
 
@@ -21,6 +25,38 @@ struct SettingsView: View {
                             }
                         }
                 }
+                if let used = usage.usageText, let current = usage.usage?.deletedRetentionDays {
+                    Section {
+                        LabeledContent("Used on the server", value: used)
+                        Picker(
+                            "Keep deleted items",
+                            selection: Binding(
+                                get: { current },
+                                set: { days in Task { await usage.keepDeleted(days: days) } })
+                        ) {
+                            ForEach(usage.retentionChoices, id: \.self) { Text("\($0) days").tag($0) }
+                        }
+                    } header: {
+                        Text("Storage")
+                    } footer: {
+                        if let message = usage.message {
+                            Text(message).foregroundStyle(.red)
+                        }
+                    }
+                }
+                Section("Sync") {
+                    NavigationLink {
+                        SyncView(model: contacts)
+                    } label: {
+                        LabeledContent("Contacts", value: contacts.isOn ? "On" : "Off")
+                    }
+                    NavigationLink {
+                        SyncView(model: events)
+                    } label: {
+                        LabeledContent("Calendar", value: events.isOn ? "On" : "Off")
+                    }
+                }
+                EncryptionSettingsSection(model: encryption)
                 Section {
                     Toggle(
                         "Wi-Fi only",
@@ -41,5 +77,6 @@ struct SettingsView: View {
             .navigationTitle("Settings")
         }
         .onAppear { userName = app.userName() }
+        .task { await usage.load() }
     }
 }

@@ -39,7 +39,7 @@ struct ConnectView: View {
                     }
                 }
             }
-            .navigationTitle("FreeHold Sanctuary")
+            .navigationTitle("FreeHold")
         }
     }
 

@@ -187,7 +187,9 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Config/Debug-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = "FreeHold Sanctuary";
+				INFOPLIST_KEY_CFBundleDisplayName = FreeHold;
+				INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = "Keeps your calendar the same on all your devices, through your FreeHold server.";
+				INFOPLIST_KEY_NSContactsUsageDescription = "Keeps your contacts the same on all your devices, through your FreeHold server.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connects to your FreeHold server when it is on the same network.";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Saves the files you download to your photo library.";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Backs up your photos and videos to your FreeHold server, and puts them back when you restore.";
@@ -214,7 +216,10 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = "FreeHold Sanctuary";
+				INFOPLIST_FILE = "Config/Release-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = FreeHold;
+				INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = "Keeps your calendar the same on all your devices, through your FreeHold server.";
+				INFOPLIST_KEY_NSContactsUsageDescription = "Keeps your contacts the same on all your devices, through your FreeHold server.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connects to your FreeHold server when it is on the same network.";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Saves the files you download to your photo library.";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Backs up your photos and videos to your FreeHold server, and puts them back when you restore.";

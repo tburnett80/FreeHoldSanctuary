@@ -17,10 +17,13 @@ public protocol RemoteFileAccessor: Sendable {
     func folders(on server: URL, accessToken: String) async throws -> [String]?
     /// Keeps a small picture of a stored file, replacing any there is.
     func uploadThumbnail(
-        _ picture: Data, sha256: Data, of id: UUID, on server: URL, accessToken: String, unmeteredOnly: Bool
+        _ picture: SealedRecord, sha256: Data, of id: UUID, on server: URL, accessToken: String, unmeteredOnly: Bool
     ) async throws
     /// Nil when the server has none.
-    func thumbnail(of id: UUID, on server: URL, accessToken: String, unmeteredOnly: Bool) async throws -> Data?
+    func thumbnail(of id: UUID, on server: URL, accessToken: String, unmeteredOnly: Bool) async throws
+        -> SealedRecord?
+    /// Removes a file's picture and leaves the file.
+    func deleteThumbnail(of id: UUID, on server: URL, accessToken: String) async throws
     func download(
         id: UUID, from server: URL, accessToken: String, to destination: URL, unmeteredOnly: Bool
     ) async throws

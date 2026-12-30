@@ -13,10 +13,30 @@ public struct HTTPClient: Sendable {
         session = URLSession(configuration: configuration)
     }
 
+    #if canImport(Darwin)
+    private var background: BackgroundUploads?
+
+    /// Files are sent through `background`, so they keep going after the app is left.
+    public init(background: BackgroundUploads) {
+        self.init()
+        self.background = background
+    }
+    #endif
+
     func data(for request: URLRequest) async throws -> (Data, Int) {
         try await send {
             let (body, response) = try await session.data(for: request)
             return (body, try status(of: response))
+        }
+    }
+
+    /// The body, the status, and those of the named headers that the answer has.
+    func data(for request: URLRequest, reading names: [String]) async throws -> (Data, Int, [String: String]) {
+        try await send {
+            let (body, response) = try await session.data(for: request)
+            let answer = response as? HTTPURLResponse
+            let headers = names.compactMap { name in answer?.value(forHTTPHeaderField: name).map { (name, $0) } }
+            return (body, try status(of: response), Dictionary(headers, uniquingKeysWith: { first, _ in first }))
         }
     }
 
@@ -32,6 +52,12 @@ public struct HTTPClient: Sendable {
         _ file: URL, for request: URLRequest, progress: @escaping @Sendable (Double) -> Void
     ) async throws -> (Data, Int) {
         try await send {
+            #if canImport(Darwin)
+            if let background {
+                let (body, response) = try await background.send(file, for: request, progress: progress)
+                return (body, try status(of: response))
+            }
+            #endif
             let (body, response) = try await session.upload(
                 for: request, fromFile: file, delegate: UploadProgress(report: progress))
             return (body, try status(of: response))

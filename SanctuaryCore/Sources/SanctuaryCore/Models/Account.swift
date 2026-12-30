@@ -20,7 +20,13 @@ public struct Tokens: Codable, Equatable, Sendable {
     /// What the provider calls the user. Only for showing who is signed in.
     public let userName: String?
 
-    public init(accessToken: String, refreshToken: String?, expiresAt: Date, userName: String? = nil) {
+    /// Tells one account from another. See `TokenGrant.identity`.
+    public let identity: String?
+
+    public init(
+        accessToken: String, refreshToken: String?, expiresAt: Date, userName: String? = nil, identity: String? = nil
+    ) {
+        self.identity = identity
         self.userName = userName
         self.accessToken = accessToken
         self.refreshToken = refreshToken

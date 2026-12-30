@@ -21,6 +21,15 @@ public struct DiskLocalFileAccessor: LocalFileAccessor {
         }
     }
 
+    public func write(_ destination: URL, _ body: ((Data) throws -> Void) throws -> Void) throws {
+        try onDevice { try Data().write(to: destination) }
+        let target = try onDevice { try FileHandle(forWritingTo: destination) }
+        defer { try? target.close() }
+        try body { piece in
+            try releasingMemory { try onDevice { try target.write(contentsOf: piece) } }
+        }
+    }
+
     public func copy(_ url: URL, from offset: Int64, to destination: URL) throws {
         let source = try onDevice { try FileHandle(forReadingFrom: url) }
         defer { try? source.close() }

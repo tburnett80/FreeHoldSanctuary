@@ -25,6 +25,8 @@ services:
       ConnectionStrings__FreeHold: Host=postgres;Database=freehold;Username=freehold_server;Password=local-test-only
       Storage__MaxFileBytes: "4000000"
       Storage__MinFreeBytes: "0"
+      # Test users would otherwise wait for an admin.
+      Access__RequireApproval: "false"
     tmpfs: /data:uid=1654,gid=1654
     networks: [freehold-test]
 

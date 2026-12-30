@@ -115,10 +115,11 @@ final class FakeRemoteFiles: RemoteFileAccessor {
     func erase(id: UUID, from server: URL, accessToken: String) async throws {}
     func emptyDeleted(on server: URL, accessToken: String) async throws {}
     func folders(on server: URL, accessToken: String) async throws -> [String]? { nil }
+    func deleteThumbnail(of id: UUID, on server: URL, accessToken: String) async throws {  }
     func uploadThumbnail(
-        _ picture: Data, sha256: Data, of id: UUID, on server: URL, accessToken: String, unmeteredOnly: Bool
+        _ picture: SealedRecord, sha256: Data, of id: UUID, on server: URL, accessToken: String, unmeteredOnly: Bool
     ) async throws {}
-    func thumbnail(of id: UUID, on server: URL, accessToken: String, unmeteredOnly: Bool) async throws -> Data? { nil }
+    func thumbnail(of id: UUID, on server: URL, accessToken: String, unmeteredOnly: Bool) async throws -> SealedRecord? { nil }
 
     let pages = Shared<[RemoteFilePage]>([])
     let asked = Shared<[UUID?]>([])
@@ -179,5 +180,86 @@ final class TemporaryFolder: Sendable {
         (FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey])?
             .compactMap { $0 as? URL }
             .filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }.count) ?? 0
+    }
+}
+
+/// Encryption as it is for an account that does not use it.
+struct PlainVaults: VaultEngine {
+    let files: any LocalFileAccessor
+
+    func current() throws -> Vault {
+        Vault(identity: nil, crypto: ToyCrypto(), files: files, makeSha256: { TestSha256() })
+    }
+}
+
+struct FixedVaults: VaultEngine {
+    let files: any LocalFileAccessor
+    var identity = AgeIdentity(secret: Data(repeating: 7, count: 32))
+    var crypto: any CryptoPrimitives = ToyCrypto()
+
+    func current() throws -> Vault {
+        Vault(identity: identity, crypto: crypto, files: files, makeSha256: { TestSha256() })
+    }
+}
+
+/// Stands in for Apple's primitives, which Linux does not have. It protects nothing: it only behaves alike, so the
+/// format and the app's use of it can be tested anywhere. The real ones are tested on a Mac.
+struct ToyCrypto: CryptoPrimitives {
+    func publicKey(of privateKey: Data) throws -> Data { Data(privateKey.map { $0 ^ 0x55 }) }
+
+    func sharedSecret(of privateKey: Data, with publicKey: Data) throws -> Data {
+        // Both sides arrive at the same: (a xor 55) xor b = a xor (b xor 55).
+        Data(zip(privateKey, publicKey).map { $0 ^ $1 })
+    }
+
+    func deriveKey(from secret: Data, salt: Data, info: Data, bytes: Int) -> Data {
+        var result = Data()
+        var block: UInt8 = 0
+        while result.count < bytes {
+            result += (Data([block]) + Data([UInt8(secret.count & 255)]) + secret + salt + info).testSha256
+            block += 1
+        }
+        return Data(result.prefix(bytes))
+    }
+
+    func authenticate(_ data: Data, key: Data) -> Data { (key + data).testSha256 }
+
+    func seal(_ plaintext: Data, key: Data, nonce: Data) throws -> Data {
+        let mask = [UInt8]((key + nonce).testSha256)
+        let sealed = Data(plaintext.enumerated().map { $0.element ^ mask[$0.offset % 32] })
+        return sealed + tag(sealed, key, nonce)
+    }
+
+    func open(_ sealed: Data, key: Data, nonce: Data) throws -> Data {
+        let body = Data(sealed.dropLast(16))
+        guard sealed.count >= 16, Data(sealed.suffix(16)) == tag(body, key, nonce) else {
+            throw SanctuaryError.decryptionFailed
+        }
+        let mask = [UInt8]((key + nonce).testSha256)
+        return Data(body.enumerated().map { $0.element ^ mask[$0.offset % 32] })
+    }
+
+    private func tag(_ data: Data, _ key: Data, _ nonce: Data) -> Data {
+        Data((key + nonce + data).testSha256.prefix(16))
+    }
+}
+
+final class FakeKeys: KeyAccessor {
+    let choices = Shared<[URL: EncryptionChoice]>([:])
+    let identities = Shared<[String: String]>([:])
+
+    func choice(for server: URL) throws -> EncryptionChoice? { choices.value[server] }
+    func save(_ choice: EncryptionChoice, for server: URL) throws { choices.change { $0[server] = choice } }
+    func forget(_ server: URL) throws { choices.change { $0[server] = nil } }
+    func identity(for publicKey: String) throws -> String? { identities.value[publicKey] }
+    func save(identity: String, for publicKey: String) throws { identities.change { $0[publicKey] = identity } }
+    func removeIdentity(for publicKey: String) throws { identities.change { $0[publicKey] = nil } }
+    let previous = Shared<[URL: String]>([:])
+    let started = Shared<[URL: String]>([:])
+    func previousKey(for server: URL) throws -> String? { previous.value[server] }
+    func savePreviousKey(_ publicKey: String?, for server: URL) throws { previous.change { $0[server] = publicKey } }
+    func startedConversion(for server: URL) throws -> String? { started.value[server] }
+    func saveStartedConversion(_ publicKey: String?, for server: URL) throws {
+        started.change { $0[server] = publicKey }
     }
 }
