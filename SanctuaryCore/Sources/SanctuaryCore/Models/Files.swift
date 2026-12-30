@@ -3,14 +3,14 @@ import Foundation
 /// A file stored on the server.
 public struct RemoteFile: Identifiable, Equatable, Sendable {
     public let id: UUID
-    public let name: String
-    public let contentType: String
+    public var name: String
+    public var contentType: String
     public let sizeBytes: Int64
     public let sha256: Data
     public let uploadedAt: Date
-    public let takenAt: Date?
+    public var takenAt: Date?
     /// Such as "2026-12", in the time where the photo was taken.
-    public let takenMonth: String?
+    public var takenMonth: String?
     /// Shared by files that make up one item.
     public let groupID: UUID?
     /// When the server erases the file for good. Nil unless it is in Recently deleted.
@@ -18,13 +18,26 @@ public struct RemoteFile: Identifiable, Equatable, Sendable {
     /// Nil from a server that cannot keep thumbnails.
     public var hasThumbnail: Bool?
     /// The folder it is in on the server, such as "2026/12" or "Family/Scans". Nil from a server that does not say.
-    public let folder: String?
+    public var folder: String?
+    /// Set on encrypted files: what the app recognises their original by.
+    public var contentTag: Data?
+
+    /// The public key it is encrypted for, and its encrypted details. Nil unless it is encrypted.
+    public var key: String?
+    public var info: Data?
+    /// Of the original, from the details.
+    public var original: FileChecksum?
+    /// The file this one is the edited version of.
+    public var editOf: UUID?
+    /// Encrypted, and its details cannot be read with the key on this device.
+    public var isUnreadable = false
 
     public init(
         id: UUID, name: String, contentType: String, sizeBytes: Int64, sha256: Data, uploadedAt: Date,
         takenAt: Date? = nil, takenMonth: String? = nil, groupID: UUID? = nil, eraseAt: Date? = nil, hasThumbnail: Bool? = nil,
-        folder: String? = nil
+        folder: String? = nil, contentTag: Data? = nil
     ) {
+        self.contentTag = contentTag
         self.hasThumbnail = hasThumbnail
         self.folder = folder
         self.id = id
@@ -70,6 +83,12 @@ public struct FileToUpload: Identifiable, Equatable, Sendable {
     public var libraryID: String?
     /// What its checksum is remembered under, so it counts as being on this device without being read again.
     public var originalKey: String?
+    /// The file on the server this is the edited version of.
+    public var editOf: UUID?
+    /// Set once the file is encrypted, with the public key it is for and its encrypted details.
+    public var contentTag: Data?
+    public var key: String?
+    public var info: Data?
 
     public init(
         id: UUID = UUID(), url: URL, name: String, contentType: String, takenAt: Date? = nil, groupID: UUID? = nil,
@@ -92,10 +111,15 @@ public struct FileToUpload: Identifiable, Equatable, Sendable {
 extension FileToUpload {
     /// The same content to be sent under another ID.
     func withID(_ id: UUID) -> FileToUpload {
-        FileToUpload(
+        var other = FileToUpload(
             id: id, url: url, name: name, contentType: contentType, takenAt: takenAt, groupID: groupID,
             unmeteredOnly: unmeteredOnly, folder: folder, libraryID: libraryID,
             originalKey: originalKey)
+        other.contentTag = contentTag
+        other.key = key
+        other.info = info
+        other.editOf = editOf
+        return other
     }
 }
 

@@ -16,11 +16,13 @@ public struct DefaultThumbnailEngine: ThumbnailEngine {
     private let photos: any PhotoLibraryAccessor
     private let remoteFiles: any RemoteFileAccessor
     private let makeSha256: MakeSha256
+    private let vaults: any VaultEngine
 
     public init(
         cache: any ThumbnailCacheAccessor, photos: any PhotoLibraryAccessor, remoteFiles: any RemoteFileAccessor,
-        makeSha256: @escaping MakeSha256
+        makeSha256: @escaping MakeSha256, vaults: any VaultEngine
     ) {
+        self.vaults = vaults
         self.cache = cache
         self.photos = photos
         self.remoteFiles = remoteFiles
@@ -31,18 +33,22 @@ public struct DefaultThumbnailEngine: ThumbnailEngine {
     public func share(_ file: RemoteFile, ofItem id: String?, to access: Access, unmeteredOnly: Bool) async -> Bool {
         // Nil is a server that cannot keep them.
         guard file.hasThumbnail == false else { return true }
-        let checksum = FileChecksum(sizeBytes: file.sizeBytes, sha256: file.sha256)
+        guard let vault = try? vaults.current() else { return false }
+        let checksum = vault.mark(of: file)
         var picture = cache.load(checksum)
         if picture == nil, let id, let made = await photos.thumbnail(ofItem: id) {
             cache.save(made, for: checksum)
             picture = made
         }
-        guard let picture, picture.count <= Self.maxBytes else { return true }
+        guard let picture else { return true }
+        // Encrypted like the file itself, or not sent at all.
+        guard let sealed = try? vault.sealThumbnail(picture, of: file) else { return false }
+        guard sealed.content.count <= Self.maxBytes else { return true }
         var hasher = makeSha256()
-        hasher.update(picture)
+        hasher.update(sealed.content)
         do {
             try await remoteFiles.uploadThumbnail(
-                picture, sha256: hasher.digest(), of: file.id, on: access.server, accessToken: access.accessToken,
+                sealed, sha256: hasher.digest(), of: file.id, on: access.server, accessToken: access.accessToken,
                 unmeteredOnly: unmeteredOnly)
             return true
         } catch {

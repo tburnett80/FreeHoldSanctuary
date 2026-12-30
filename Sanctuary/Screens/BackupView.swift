@@ -5,6 +5,7 @@ import UIKit
 
 struct BackupView: View {
     @Bindable var model: PhotoBackupModel
+    let isEncrypted: Bool
 
     var body: some View {
         NavigationStack {
@@ -22,7 +23,10 @@ struct BackupView: View {
                                 }
                             }))
                 } footer: {
-                    Text("There is no encryption yet, so whoever runs the server can see what you back up.")
+                    Text(
+                        isEncrypted
+                            ? "Encrypted on this iPhone before it is sent. The number of files, their approximate sizes and when they were sent stay visible."
+                            : "Encryption is off, so whoever runs the server can see what you back up.")
                 }
                 if model.settings.isOn {
                     progress
@@ -31,7 +35,7 @@ struct BackupView: View {
                 }
             }
             .navigationTitle("Backup")
-            .alert("FreeHold Sanctuary", isPresented: showsMessage, presenting: model.message) { _ in
+            .alert("FreeHold", isPresented: showsMessage, presenting: model.message) { _ in
                 Button("OK") {}
             } message: { message in
                 Text(message)

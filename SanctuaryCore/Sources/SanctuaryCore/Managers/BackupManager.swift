@@ -32,13 +32,15 @@ public struct DefaultBackupManager: BackupManager {
     private let uploadIds: any UploadIdAccessor
     private let thumbnails: any ThumbnailEngine
     private let cache: any ChecksumCacheAccessor
+    private let vaults: any VaultEngine
 
     public init(
         accessTokens: any AccessTokenEngine, checksums: any ChecksumEngine, remoteFiles: any RemoteFileAccessor,
         localFiles: any LocalFileAccessor, uploader: any UploadEngine, rule: any NetworkRuleEngine,
         photos: any PhotoLibraryAccessor, uploadIds: any UploadIdAccessor,
-        thumbnails: any ThumbnailEngine, cache: any ChecksumCacheAccessor
+        thumbnails: any ThumbnailEngine, cache: any ChecksumCacheAccessor, vaults: any VaultEngine
     ) {
+        self.vaults = vaults
         self.cache = cache
         self.thumbnails = thumbnails
         self.photos = photos
@@ -62,7 +64,8 @@ public struct DefaultBackupManager: BackupManager {
         var after: UUID?
         repeat {
             let page = try await list(after, access.server, access.accessToken)
-            files += page.files
+            let vault = try? vaults.current()
+            files += page.files.map { vault?.reveal($0) ?? $0 }
             // An empty page cannot lead anywhere, so never ask for another after it.
             after = page.files.isEmpty ? nil : page.next
         } while after != nil
@@ -72,6 +75,10 @@ public struct DefaultBackupManager: BackupManager {
     public func isHeldBack() async -> Bool { await rule.isHeldBack() }
 
     public func folders() async throws -> [String]? {
+        // The server does not know the folders of encrypted files.
+        if (try? vaults.current())?.isEncrypting == true {
+            return Set(try await files().compactMap(\.folder)).sorted()
+        }
         let access = try await accessTokens.access()
         return try await remoteFiles.folders(on: access.server, accessToken: access.accessToken)
     }
@@ -106,9 +113,9 @@ public struct DefaultBackupManager: BackupManager {
 
     public func existing(_ file: FileToUpload) async throws -> RemoteFile? {
         let checksum = try await checksums.checksum(of: file.url)
-        func same(_ stored: RemoteFile) -> Bool {
-            stored.sha256 == checksum.sha256 && stored.sizeBytes == checksum.sizeBytes
-        }
+        let vault = try vaults.current()
+        let mark = vault.mark(checksum)
+        func same(_ stored: RemoteFile) -> Bool { vault.mark(of: stored) == mark }
         if let stored = try await files().first(where: same) {
             remember(checksum, of: file)
             return stored
@@ -122,6 +129,13 @@ public struct DefaultBackupManager: BackupManager {
         var sending = file
         sending.unmeteredOnly = rule.isUnmeteredOnly()
         let checksum = try await checksums.checksum(of: file.url)
+        let sealed = try vaults.current().seal(sending, checksum: checksum)
+        defer {
+            if sealed.isCopy {
+                localFiles.remove(sealed.file.url)
+            }
+        }
+        sending = sealed.file
         // Only now, because a large file takes a while to read and the token may expire meanwhile.
         let access = try await accessTokens.access()
         // One ID for the same content, shared with automatic backup, so the server never stores it twice.
@@ -133,17 +147,17 @@ public struct DefaultBackupManager: BackupManager {
         }
         let stored: RemoteFile
         do {
-            stored = try await send(sending, checksum, access, progress)
+            stored = try await send(sending, sealed.checksum, access, progress)
         } catch SanctuaryError.uploadDamaged where remembered != nil {
             // The ID is used up, for example by a file erased since.
             sending = sending.withID(UUID())
             try uploadIds.save(sending.id, for: checksum)
-            stored = try await send(sending, checksum, access, progress)
+            stored = try await send(sending, sealed.checksum, access, progress)
         }
         localFiles.remove(file.url)
         remember(checksum, of: file)
         await thumbnails.share(stored, ofItem: file.libraryID, to: access, unmeteredOnly: sending.unmeteredOnly)
-        return stored
+        return (try? vaults.current())?.reveal(stored) ?? stored
     }
 
     /// It only saves reading the original again, so a failure costs nothing else.
@@ -179,7 +193,13 @@ public struct DefaultBackupManager: BackupManager {
             guard checksum == FileChecksum(sizeBytes: file.sizeBytes, sha256: file.sha256) else {
                 throw SanctuaryError.downloadDamaged
             }
-            return try localFiles.rename(copy, to: file.name)
+            let original = try vaults.current().open(copy, of: file)
+            do {
+                return try localFiles.rename(original, to: file.name)
+            } catch {
+                localFiles.remove(original)
+                throw error
+            }
         } catch {
             localFiles.remove(copy)
             // The connection may have changed on the way.

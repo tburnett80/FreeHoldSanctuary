@@ -27,7 +27,14 @@ public struct TokenGrant: Equatable, Sendable {
     /// What the provider calls the user. Only for showing who is signed in.
     public let userName: String?
 
-    public init(accessToken: String, refreshToken: String?, lifetimeSeconds: Double?, userName: String? = nil) {
+    /// Who the provider says this is, the same for one account and no other: its issuer and subject.
+    public let identity: String?
+
+    public init(
+        accessToken: String, refreshToken: String?, lifetimeSeconds: Double?, userName: String? = nil,
+        identity: String? = nil
+    ) {
+        self.identity = identity
         self.userName = userName
         self.accessToken = accessToken
         self.refreshToken = refreshToken

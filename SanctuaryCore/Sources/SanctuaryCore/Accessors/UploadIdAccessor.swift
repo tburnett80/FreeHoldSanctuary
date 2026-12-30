@@ -4,6 +4,8 @@ import Foundation
 public protocol UploadIdAccessor: Sendable {
     func load() throws -> [FileChecksum: UUID]
     func save(_ id: UUID, for checksum: FileChecksum) throws
+    /// Forgets them all, as when what would be sent changes.
+    func removeAll() throws
 }
 
 /// One entry to a line, added at the end. The last one for a file counts.
@@ -49,6 +51,11 @@ public struct DiskUploadIdAccessor: UploadIdAccessor {
             try handle.seekToEnd()
             try handle.write(contentsOf: line)
         }
+    }
+
+    public func removeAll() throws {
+        guard FileManager.default.fileExists(atPath: file.path) else { return }
+        try onDevice { try FileManager.default.removeItem(at: file) }
     }
 
     private func onDevice<Result>(_ work: () throws -> Result) throws -> Result {

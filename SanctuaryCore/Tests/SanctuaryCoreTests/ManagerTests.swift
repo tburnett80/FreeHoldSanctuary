@@ -6,6 +6,7 @@ import Testing
 @Suite struct AccountManagerTests {
     private let accounts = FakeAccounts()
     private let providers = FakeProviders()
+    private let keys = FakeKeys()
 
     private func manager(servers: FakeServers = FakeServers(), page: FakePage = FakePage())
         -> DefaultAccountManager
@@ -15,7 +16,9 @@ import Testing
             accounts: accounts, servers: servers, providers: providers, page: page, addresses: addresses,
             authorization: DefaultAuthorizationEngine { TestSha256() },
             accessTokens: DefaultAccessTokenEngine(
-                accounts: accounts, providers: providers, addresses: addresses, now: { Sample.now }))
+                accounts: accounts, providers: providers, addresses: addresses, now: { Sample.now }),
+            keys: keys,
+            syncStates: DiskSyncStateAccessor(folder: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)))
     }
 
     @Test func signIn_Succeeds_RemembersTheAccount() async throws {
@@ -109,7 +112,8 @@ import Testing
             uploader: DefaultUploadEngine(remoteFiles: remote, localFiles: local), rule: rule,
             photos: FakePhotos(),
             uploadIds: DiskUploadIdAccessor(file: ids.url.appending(path: "ids")), thumbnails: NoThumbnails(),
-            cache: DiskChecksumCacheAccessor(file: ids.url.appending(path: "checksums")))
+            cache: DiskChecksumCacheAccessor(file: ids.url.appending(path: "checksums")),
+            vaults: PlainVaults(files: local))
     }
 
     private func picked(_ content: String = "hello") throws -> FileToUpload {
@@ -215,7 +219,7 @@ import Testing
             remoteFiles: failing, localFiles: local,
             uploader: DefaultUploadEngine(remoteFiles: remote, localFiles: local), rule: rule,
             photos: FakePhotos(), uploadIds: DiskUploadIdAccessor(file: ids.url.appending(path: "ids")), thumbnails: NoThumbnails(),
-            cache: DiskChecksumCacheAccessor(file: ids.url.appending(path: "checksums")))
+            cache: DiskChecksumCacheAccessor(file: ids.url.appending(path: "checksums")), vaults: PlainVaults(files: local))
         await #expect(throws: expected) { try await manager.download(Sample.remoteFile()) }
         #expect(failing.unmetered.value == [true] && folder.fileCount == 0)
     }
@@ -230,10 +234,11 @@ import Testing
 /// Loses the connection during a download, leaving Wi-Fi only holding transfers back or not.
 private final class FailingDownload: RemoteFileAccessor {
     func folders(on server: URL, accessToken: String) async throws -> [String]? { nil }
+    func deleteThumbnail(of id: UUID, on server: URL, accessToken: String) async throws {  }
     func uploadThumbnail(
-        _ picture: Data, sha256: Data, of id: UUID, on server: URL, accessToken: String, unmeteredOnly: Bool
+        _ picture: SealedRecord, sha256: Data, of id: UUID, on server: URL, accessToken: String, unmeteredOnly: Bool
     ) async throws {}
-    func thumbnail(of id: UUID, on server: URL, accessToken: String, unmeteredOnly: Bool) async throws -> Data? { nil }
+    func thumbnail(of id: UUID, on server: URL, accessToken: String, unmeteredOnly: Bool) async throws -> SealedRecord? { nil }
     let rule: FakeRule
     let wifiGone: Bool
     let unmetered = Shared<[Bool]>([])

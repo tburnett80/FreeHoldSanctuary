@@ -5,10 +5,22 @@ public enum PhotoAccess: Equatable, Sendable {
     case notAsked, denied, limited, full
 }
 
-/// One file that makes up a photo or video. A Live Photo has two.
+/// One file that makes up a photo or video. A Live Photo has two, and an edited one has its edited version beside
+/// each original.
 public struct PhotoResource: Equatable, Sendable {
     public enum Kind: String, Sendable {
         case photo, video, pairedVideo
+        case editedPhoto, editedVideo, editedPairedVideo
+
+        /// The kind this is the edited version of. Nil for an original.
+        public var original: Kind? {
+            switch self {
+            case .photo, .video, .pairedVideo: nil
+            case .editedPhoto: .photo
+            case .editedVideo: .video
+            case .editedPairedVideo: .pairedVideo
+            }
+        }
     }
 
     public let kind: Kind
@@ -28,8 +40,8 @@ public struct PhotoItem: Identifiable, Equatable, Sendable {
     public let takenAt: Date?
     public let changedAt: Date?
     public let resources: [PhotoResource]
-    /// Whether the library holds more than the originals in `resources`, such as an edit, a RAW file or the other
-    /// shots of a burst. None of that is backed up.
+    /// Whether the library holds more than what is in `resources`, such as a RAW file or the other shots of a burst.
+    /// None of that is backed up.
     public let hasUnsavedParts: Bool
 
     public init(
@@ -228,6 +240,10 @@ public struct RemovalPlan: Equatable, Sendable {
     }
 
     public var candidates: [Candidate] = []
+    /// For each photo or video that is on the device more than once, how often.
+    public var copies: [Int] {
+        Dictionary(grouping: candidates) { Set($0.checksums) }.values.map(\.count).filter { $0 > 1 }
+    }
     /// Edited, or with other parts that are not backed up.
     public var edited = 0
     /// The server does not hold every part of them.
@@ -250,12 +266,32 @@ public struct BackedUpItem: Identifiable, Equatable, Sendable {
 
     /// Puts files that belong together into one item, newest first.
     public static func grouping(_ files: [RemoteFile]) -> [BackedUpItem] {
-        Dictionary(grouping: files) { $0.groupID ?? $0.id }
+        let byID = Dictionary(files.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        // An edited version belongs with its original.
+        return Dictionary(grouping: files) { file in
+            let main = file.editOf.flatMap { byID[$0] } ?? file
+            return main.groupID ?? main.id
+        }
             .map { id, files in
-                // The photo of a Live Photo before its video.
-                BackedUpItem(id: id, files: files.sorted { !$0.isVideo && $1.isVideo })
+                // Originals before edited versions, and the photo of a Live Photo before its video.
+                BackedUpItem(
+                    id: id,
+                    files: files.sorted {
+                        ($0.editOf == nil ? 0 : 1, $0.isVideo ? 1 : 0) < ($1.editOf == nil ? 0 : 1, $1.isVideo ? 1 : 0)
+                    })
             }
             .sorted { ($0.takenAt ?? .distantPast, $0.id.uuidString) > ($1.takenAt ?? .distantPast, $1.id.uuidString) }
+    }
+
+    /// The files that are not the edited version of another one here. One whose original is gone counts as one.
+    public var originals: [RemoteFile] {
+        let ids = Set(files.map(\.id))
+        return files.filter { file in file.editOf.map { !ids.contains($0) } ?? true }
+    }
+
+    /// The newest edited version of one of the files.
+    public func edit(of file: RemoteFile) -> RemoteFile? {
+        files.filter { $0.editOf == file.id }.max { $0.uploadedAt < $1.uploadedAt }
     }
 
     public var takenAt: Date? { files.first?.takenAt }

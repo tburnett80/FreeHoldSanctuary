@@ -78,6 +78,12 @@ public final class PhotoBackupModel {
         start(retryRefused: true)
     }
 
+    /// A run for when iOS wakes the app. One the user paused stays paused, and one that is going on is left to.
+    public func runWhileAway() async {
+        appeared()
+        await finished()
+    }
+
     public func turnOn() async {
         let access = await photos.requestAccess()
         guard access == .full || access == .limited else {

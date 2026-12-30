@@ -31,7 +31,8 @@ struct ServerIntegrationTests {
         account = DefaultAccountManager(
             accounts: accounts, servers: HTTPServerConnectionAccessor(http: http), providers: providers,
             page: KeycloakPage(), addresses: addresses,
-            authorization: DefaultAuthorizationEngine(makeSha256: makeSha256), accessTokens: accessTokens)
+            authorization: DefaultAuthorizationEngine(makeSha256: makeSha256), accessTokens: accessTokens,
+            keys: FakeKeys(), syncStates: DiskSyncStateAccessor(folder: folder.url.appending(path: "sync")))
         backup = DefaultBackupManager(
             accessTokens: accessTokens, checksums: DefaultChecksumEngine(files: local, makeSha256: makeSha256),
             remoteFiles: HTTPRemoteFileAccessor(http: http), localFiles: local,
@@ -42,9 +43,11 @@ struct ServerIntegrationTests {
             thumbnails: DefaultThumbnailEngine(
                 cache: DiskThumbnailCacheAccessor(
                     folder: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)),
-                photos: FakePhotos(), remoteFiles: HTTPRemoteFileAccessor(http: http), makeSha256: makeSha256),
+                photos: FakePhotos(), remoteFiles: HTTPRemoteFileAccessor(http: http), makeSha256: makeSha256,
+                vaults: PlainVaults(files: local)),
             cache: DiskChecksumCacheAccessor(
-                file: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)))
+                file: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)),
+            vaults: PlainVaults(files: local))
     }
 
     private func signIn() async throws { _ = try await account.signIn(to: testServer!) }
@@ -207,7 +210,9 @@ struct ServerIntegrationTests {
 }
 
 /// Plays the browser and the user: opens Keycloak's real sign-in page and fills it in with the made-up test user.
-private struct KeycloakPage: SignInPageAccessor {
+struct KeycloakPage: SignInPageAccessor {
+    var user = "test-user"
+
     private final class NoRedirects: NSObject, URLSessionTaskDelegate {
         func urlSession(
             _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
@@ -227,7 +232,7 @@ private struct KeycloakPage: SignInPageAccessor {
         var request = URLRequest(url: try #require(URL(string: action)))
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        request.httpBody = Data("username=test-user&password=local-test-only".utf8)
+        request.httpBody = Data("username=\(user)&password=local-test-only".utf8)
         let (answer, response) = try await session.data(for: request)
         let location = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Location")
         let callback = try #require(

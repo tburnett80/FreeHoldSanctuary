@@ -29,7 +29,7 @@ struct LibraryView: View {
             .sheet(item: $transfers.download) { download in
                 DownloadView(download: download)
             }
-            .alert("FreeHold Sanctuary", isPresented: showsMessage, presenting: model.message) { _ in
+            .alert("FreeHold", isPresented: showsMessage, presenting: model.message) { _ in
                 Button("OK") {}
             } message: { message in
                 Text(message)
@@ -122,7 +122,7 @@ struct LibraryView: View {
 
     private var transferAlert: some View {
         Color.clear
-            .alert("FreeHold Sanctuary", isPresented: showsTransferMessage, presenting: transfers.message) { _ in
+            .alert("FreeHold", isPresented: showsTransferMessage, presenting: transfers.message) { _ in
                 Button("OK") {}
             } message: { message in
                 Text(message)
@@ -187,10 +187,12 @@ struct LibraryView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: { plan in
+                let copies = PhotoLibraryModel.copiesNote(plan)
                 Text(
-                    "The server holds them complete. iOS keeps them in Recently Deleted for a while. With iCloud "
+                    (copies.isEmpty ? "" : copies + "\n\n") + "The server holds them complete. iOS keeps them in Recently Deleted for a while. With iCloud "
                         + "Photos on, this also removes them from iCloud and your other devices. Albums and "
-                        + "favourites are not backed up. "
+                        + "favourites are not backed up. An edited item comes back as one finished edit, which can "
+                        + "be reverted to the original. "
                         + PhotoLibraryModel.kept(plan))
             }
     }

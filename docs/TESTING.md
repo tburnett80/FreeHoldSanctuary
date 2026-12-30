@@ -31,6 +31,8 @@ This uses the image `freehold:local` and fails if it does not exist. Build it in
 
 Without the services, the integration tests are skipped, and `./scripts/test.sh` says so. With `CI` set, that fails the run. `./scripts/test.sh --unit` never uses them.
 
+Builds go in the `sanctuary-build` volume, which each run makes anew: one left from an earlier version of the code can crash the tests.
+
 ## How to write them
 
 - Name tests `method_Condition_Result`, with one behaviour each.
@@ -38,10 +40,13 @@ Without the services, the integration tests are skipped, and `./scripts/test.sh`
 - Use made-up data only.
 - Linux has no built-in SHA-256, so tests use the one in `TestSha256.swift`. On a Mac, `swift test` in `SanctuaryCore/` also compares it with Apple's.
 - Linux cannot fake a download, so downloads are covered by the integration tests.
+- Linux has no CryptoKit. The `age` format and everything that uses it is tested there with `ToyCrypto`, and on a Mac or simulator also with Apple's. The encryption and approval integration tests need a Mac or simulator.
+- `SANCTUARY_TEST_SERVER=http://… swift test` runs the integration tests from a Mac. They sign in as `test-user` and `test-user-2`, who must be approved on a server that asks for it. `SANCTUARY_TEST_UNAPPROVED=1` runs the check for before that.
+- `SANCTUARY_TRIAL_MB=2048 swift test -c release -Xswiftc -enable-testing --filter EncryptionTrial` measures encryption speed and memory.
 
 ## On an iPhone
 
-Check these by hand after changing the app target:
+Check these by hand after changing the app target. For sync, with made-up contacts and events only: turn it on with a near match, change and delete on each side, and restore a deleted one. For encryption: create a key, save it, back up, delete the app, sign in, paste the key and restore; open a downloaded file with `age`; and check the waiting screen of an unapproved account.
 
 1. Sign in, and cancel a sign-in.
 2. Back up a photo and a large video, then download each. Save it and compare it with the original.
@@ -54,7 +59,7 @@ Check these by hand after changing the app target:
 9. Turn Wi-Fi off with "Wi-Fi only" on: backup waits.
 10. Stop the server during a backup: it tries again, then says why. Start it and choose Try again.
 11. With thousands of items, scroll the Backup lists and the Library, and jump to an old month.
-12. **With throwaway photos only**, remove a selection from the device. Refuse once at iOS's question. Include an edited photo, which must stay. Then restore what was removed. With iCloud Photos on, removing deletes from iCloud too.
+12. **With throwaway photos only**, remove a selection from the device. Refuse once at iOS's question. Include an edited photo: it must come back looking edited, and "Revert" in Photos must give the original. Then restore what was removed. With iCloud Photos on, removing deletes from iCloud too.
 13. With a server that can continue uploads, back up a large video, turn Wi-Fi off half way, turn it on again and choose Try again: progress carries on from about where it was. Repeat, closing the app instead.
 14. In Library, back up one photo with "+", find it under the month it was taken, then use "Save or share a copy" on a Live Photo. In Settings, check the server and name, change "Wi-Fi only", and sign out.
 15. With "Wi-Fi only" on and Wi-Fi off, try "+", Restore and "Save or share a copy": "+" waits and goes on when Wi-Fi returns, and the others say why.

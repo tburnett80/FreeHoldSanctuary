@@ -21,12 +21,14 @@ public struct DefaultPhotoDeviceManager: PhotoDeviceManager {
     private let cache: any ChecksumCacheAccessor
     private let thumbnails: any ThumbnailCacheAccessor
     private let rule: any NetworkRuleEngine
+    private let vaults: any VaultEngine
 
     public init(
         accessTokens: any AccessTokenEngine, checksums: any ChecksumEngine, remoteFiles: any RemoteFileAccessor,
         localFiles: any LocalFileAccessor, photos: any PhotoLibraryAccessor, cache: any ChecksumCacheAccessor,
-        thumbnails: any ThumbnailCacheAccessor, rule: any NetworkRuleEngine
+        thumbnails: any ThumbnailCacheAccessor, rule: any NetworkRuleEngine, vaults: any VaultEngine
     ) {
+        self.vaults = vaults
         self.rule = rule
         self.accessTokens = accessTokens
         self.checksums = checksums
@@ -53,9 +55,13 @@ public struct DefaultPhotoDeviceManager: PhotoDeviceManager {
                 }
             }
         }
+        let vault = try vaults.current()
+        held = Dictionary(held.map { (vault.mark($0.key), $0.value) }, uniquingKeysWith: { first, _ in first })
         for item in items {
-            let ids = item.files.compactMap { held[Self.checksum(of: $0)] }
-            if ids.count == item.files.count, let id = ids.first {
+            // By the originals: an edit made or undone since does not make it another item.
+            let originals = item.originals
+            let ids = originals.compactMap { held[vault.mark(of: $0)] }
+            if ids.count == originals.count, let id = ids.first {
                 presence.onDevice[item.id] = id
             }
         }
@@ -63,36 +69,42 @@ public struct DefaultPhotoDeviceManager: PhotoDeviceManager {
     }
 
     public func thumbnail(of item: BackedUpItem, onDeviceAs id: String?) async -> Data? {
-        guard let first = item.files.first else { return nil }
-        let checksum = Self.checksum(of: first)
-        if let kept = thumbnails.load(checksum) {
-            return kept
+        guard let first = item.files.first, let vault = try? vaults.current() else { return nil }
+        // The picture of the edited version, when there is one.
+        for file in [item.edit(of: first), first].compactMap({ $0 }) {
+            let checksum = vault.mark(of: file)
+            if let kept = thumbnails.load(checksum) {
+                return kept
+            }
+            var picture: Data? = nil
+            if let id {
+                picture = await photos.thumbnail(ofItem: id)
+            }
+            // "Wi-Fi only" holds here too: the request does not go over mobile data.
+            if picture == nil, file.hasThumbnail == true, let access = try? await accessTokens.access() {
+                let stored = try? await remoteFiles.thumbnail(
+                    of: file.id, on: access.server, accessToken: access.accessToken,
+                    unmeteredOnly: rule.isUnmeteredOnly())
+                picture = stored.flatMap { try? vault.openThumbnail($0, of: file) }
+            }
+            if let picture {
+                thumbnails.save(picture, for: checksum)
+                return picture
+            }
         }
-        var picture: Data? = nil
-        if let id {
-            picture = await photos.thumbnail(ofItem: id)
-        }
-        // "Wi-Fi only" holds here too: the request does not go over mobile data.
-        if picture == nil, first.hasThumbnail == true, let access = try? await accessTokens.access() {
-            picture = try? await remoteFiles.thumbnail(
-                of: first.id, on: access.server, accessToken: access.accessToken,
-                unmeteredOnly: rule.isUnmeteredOnly())
-        }
-        if let picture {
-            thumbnails.save(picture, for: checksum)
-        }
-        return picture
+        return nil
     }
 
     public func planRemoval(of items: [BackedUpItem]) async throws -> RemovalPlan {
         guard [.limited, .full].contains(await photos.requestAccess()) else {
             throw SanctuaryError.photoAccessDenied
         }
-        let wanted = Set(items.flatMap(\.files).map(Self.checksum))
+        let vault = try vaults.current()
+        let wanted = Set(items.flatMap(\.files).map(vault.mark(of:)))
         let originals = try cache.load()
         // Only originals known to be among those asked for. Each is read again below.
         let matching = try await photos.items().filter { photo in
-            photo.resources.contains { originals[photo.key(of: $0)].map(wanted.contains) == true }
+            photo.resources.contains { originals[photo.key(of: $0)].map { wanted.contains(vault.mark($0)) } == true }
         }
         let onServer = try await checksumsOnServer()
 
@@ -108,7 +120,7 @@ public struct DefaultPhotoDeviceManager: PhotoDeviceManager {
                 for resource in photo.resources {
                     read.append(try await checksum(of: resource, in: photo))
                 }
-                if read.allSatisfy(onServer.contains) {
+                if read.allSatisfy({ onServer.contains(vault.mark($0)) }) {
                     plan.candidates.append(.init(id: photo.id, changedAt: photo.changedAt, checksums: read))
                 } else {
                     plan.notBackedUp += 1
@@ -123,6 +135,7 @@ public struct DefaultPhotoDeviceManager: PhotoDeviceManager {
     public func remove(_ plan: RemovalPlan) async throws -> Int {
         // The user may have taken a while to decide, so both sides are looked at again.
         let onServer = try await checksumsOnServer()
+        let vault = try vaults.current()
         // Only the planned ones. Listing the whole library is slow when there are thousands.
         let planned = try await photos.items(ids: plan.candidates.map(\.id))
         let now = Dictionary(planned.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
@@ -130,12 +143,12 @@ public struct DefaultPhotoDeviceManager: PhotoDeviceManager {
             guard let photo = now[candidate.id] else { return false }
             return photo.changedAt == candidate.changedAt && !photo.hasUnsavedParts
                 && photo.resources.count == candidate.checksums.count
-                && candidate.checksums.allSatisfy(onServer.contains)
+                && candidate.checksums.allSatisfy { onServer.contains(vault.mark($0)) }
         }
         guard !still.isEmpty else { return 0 }
         // While they are still here to take a picture of.
         for candidate in still {
-            guard let first = candidate.checksums.first, thumbnails.load(first) == nil,
+            guard let first = candidate.checksums.first.map(vault.mark), thumbnails.load(first) == nil,
                 let picture = await photos.thumbnail(ofItem: candidate.id)
             else { continue }
             thumbnails.save(picture, for: first)
@@ -153,18 +166,15 @@ public struct DefaultPhotoDeviceManager: PhotoDeviceManager {
 
     /// What the server lists now. What is in Recently deleted is not in that list.
     private func checksumsOnServer() async throws -> Set<FileChecksum> {
+        let vault = try vaults.current()
         var present: Set<FileChecksum> = []
         var after: UUID?
         repeat {
             let access = try await accessTokens.access()
             let page = try await remoteFiles.list(after: after, on: access.server, accessToken: access.accessToken)
-            present.formUnion(page.files.filter { $0.eraseAt == nil }.map(Self.checksum))
+            present.formUnion(page.files.filter { $0.eraseAt == nil }.map(vault.reveal).map(vault.mark(of:)))
             after = page.files.isEmpty ? nil : page.next
         } while after != nil
         return present
-    }
-
-    private static func checksum(of file: RemoteFile) -> FileChecksum {
-        FileChecksum(sizeBytes: file.sizeBytes, sha256: file.sha256)
     }
 }

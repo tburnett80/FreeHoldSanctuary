@@ -181,6 +181,19 @@ public final class PhotoLibraryModel {
         }
     }
 
+    /// Says so when something is on the device more than once, as every copy goes. Empty otherwise.
+    public static func copiesNote(_ plan: RemovalPlan) -> String {
+        let copies = plan.copies
+        guard let first = copies.first else { return "" }
+        if copies.count == 1, first == plan.candidates.count {
+            return first == 2
+                ? "This photo is on your iPhone twice. Both copies will be removed."
+                : "This photo is on your iPhone \(first) times. All \(first) copies will be removed."
+        }
+        return (copies.count == 1 ? "1 photo is" : "\(copies.count) photos are")
+            + " on your iPhone more than once. Every copy will be removed."
+    }
+
     /// Why some of the selection stays on the device. Empty when all of it can go.
     public static func kept(_ plan: RemovalPlan) -> String {
         var parts: [String] = []

@@ -92,7 +92,7 @@ final class FakeServer: RemoteFileAccessor {
     let bin = Shared<[(file: RemoteFile, content: Data)]>([])
     /// Off is a server from before thumbnails.
     let keepsThumbnails = Shared(false)
-    let pictures = Shared<[UUID: Data]>([:])
+    let pictures = Shared<[UUID: SealedRecord]>([:])
     let pictureRefused = Shared<SanctuaryError?>(nil)
     let picturesAsked = Shared<[Bool]>([])
     let picturesSent = Shared<[Bool]>([])
@@ -100,15 +100,16 @@ final class FakeServer: RemoteFileAccessor {
 
     func folders(on server: URL, accessToken: String) async throws -> [String]? { folderList.value }
 
+    func deleteThumbnail(of id: UUID, on server: URL, accessToken: String) async throws { pictures.change { $0[id] = nil } }
     func uploadThumbnail(
-        _ picture: Data, sha256: Data, of id: UUID, on server: URL, accessToken: String, unmeteredOnly: Bool
+        _ picture: SealedRecord, sha256: Data, of id: UUID, on server: URL, accessToken: String, unmeteredOnly: Bool
     ) async throws {
         if let error = pictureRefused.value { throw error }
         pictures.change { $0[id] = picture }
         picturesSent.change { $0.append(unmeteredOnly) }
     }
 
-    func thumbnail(of id: UUID, on server: URL, accessToken: String, unmeteredOnly: Bool) async throws -> Data? {
+    func thumbnail(of id: UUID, on server: URL, accessToken: String, unmeteredOnly: Bool) async throws -> SealedRecord? {
         picturesAsked.change { $0.append(unmeteredOnly) }
         if let error = pictureRefused.value { throw error }
         return pictures.value[id]
@@ -135,11 +136,20 @@ final class FakeServer: RemoteFileAccessor {
         }
         progress(0.5)
         sent.change { $0.append(file) }
-        let record = RemoteFile(
+        var record = RemoteFile(
             id: damaged.value.contains(file.name) ? UUID() : file.id, name: file.name,
             contentType: file.contentType, sizeBytes: checksum.sizeBytes, sha256: checksum.sha256,
             uploadedAt: Sample.now, takenAt: file.takenAt, takenMonth: "2027-01", groupID: file.groupID,
-            hasThumbnail: keepsThumbnails.value ? false : nil, folder: file.folder ?? "2027/01")
+            hasThumbnail: keepsThumbnails.value ? false : nil, folder: file.folder ?? "2027/01", contentTag: file.contentTag)
+        record.key = file.key
+        record.info = file.info
+        record.editOf = file.editOf
+        // As the server does, a newer edit moves the one before to Recently deleted.
+        if let original = file.editOf {
+            for earlier in stored.value where earlier.file.editOf == original && earlier.file.id != file.id {
+                move(earlier.file.id, from: stored, to: bin)
+            }
+        }
         // As the server does, an ID it already has is not stored a second time.
         stored.change { entries in
             if !entries.contains(where: { $0.file.id == record.id }) { entries.append((record, content)) }
@@ -155,10 +165,12 @@ final class FakeServer: RemoteFileAccessor {
 
     func listDeleted(after: UUID?, on server: URL, accessToken: String) async throws -> RemoteFilePage {
         let files = bin.value.map(\.file).map { file in
-            RemoteFile(
+            var copy = RemoteFile(
                 id: file.id, name: file.name, contentType: file.contentType, sizeBytes: file.sizeBytes,
                 sha256: file.sha256, uploadedAt: file.uploadedAt, takenAt: file.takenAt, takenMonth: file.takenMonth,
-                groupID: file.groupID, eraseAt: Sample.now)
+                groupID: file.groupID, eraseAt: Sample.now, contentTag: file.contentTag)
+            copy.editOf = file.editOf
+            return copy
         }
         return RemoteFilePage(files: files, next: nil)
     }
@@ -221,6 +233,8 @@ struct PhotoWorld {
     let photos = FakePhotos()
     let server = FakeServer()
     let network = FakeNetwork()
+    var vaults: any VaultEngine { encrypts ? FixedVaults(files: files) : PlainVaults(files: files) }
+    var encrypts = false
     let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
 
     var files: DiskLocalFileAccessor { DiskLocalFileAccessor(root: root.appending(path: "files")) }
@@ -239,11 +253,11 @@ struct PhotoWorld {
     var device: DefaultPhotoDeviceManager {
         DefaultPhotoDeviceManager(
             accessTokens: FakeTokens(), checksums: checksums, remoteFiles: server, localFiles: files,
-            photos: photos, cache: cache, thumbnails: thumbnails, rule: rule)
+            photos: photos, cache: cache, thumbnails: thumbnails, rule: rule, vaults: vaults)
     }
     var sharer: DefaultThumbnailEngine {
         DefaultThumbnailEngine(
-            cache: thumbnails, photos: photos, remoteFiles: server, makeSha256: { TestSha256() })
+            cache: thumbnails, photos: photos, remoteFiles: server, makeSha256: { TestSha256() }, vaults: vaults)
     }
     var checksums: DefaultChecksumEngine { DefaultChecksumEngine(files: files, makeSha256: { TestSha256() }) }
 
@@ -254,7 +268,7 @@ struct PhotoWorld {
             accessTokens: FakeTokens(), checksums: checksums, remoteFiles: server, localFiles: files,
             photos: photos, cache: cache, excluded: excluded, refused: refused, thumbnails: thumbnails, network: network,
             retries: retries, uploader: DefaultUploadEngine(remoteFiles: server, localFiles: files),
-            uploadIds: uploadIds, sharer: sharer)
+            uploadIds: uploadIds, sharer: sharer, vaults: vaults)
     }
 
     /// What "+" goes through.
@@ -262,13 +276,13 @@ struct PhotoWorld {
         DefaultBackupManager(
             accessTokens: FakeTokens(), checksums: checksums, remoteFiles: server, localFiles: files,
             uploader: DefaultUploadEngine(remoteFiles: server, localFiles: files), rule: rule,
-            photos: photos, uploadIds: uploadIds, thumbnails: sharer, cache: cache)
+            photos: photos, uploadIds: uploadIds, thumbnails: sharer, cache: cache, vaults: vaults)
     }
 
     var restores: DefaultPhotoRestoreManager {
         DefaultPhotoRestoreManager(
             accessTokens: FakeTokens(), checksums: checksums, remoteFiles: server, localFiles: files,
-            photos: photos, cache: cache, retries: retries, rule: rule)
+            photos: photos, cache: cache, retries: retries, rule: rule, vaults: vaults)
     }
 
     /// Runs a backup and returns how it ended with the last status.
@@ -284,6 +298,154 @@ struct PhotoWorld {
 
     var temporaryFiles: [String] {
         (try? FileManager.default.subpathsOfDirectory(atPath: root.appending(path: "files").path)) ?? []
+    }
+}
+
+extension FakePhotos {
+    /// Edits an item: each original gets an edited version beside it.
+    func edit(_ id: String, _ version: String = "first") {
+        let edited: [PhotoResource.Kind: PhotoResource.Kind] = [
+            .photo: .editedPhoto, .video: .editedVideo, .pairedVideo: .editedPairedVideo,
+        ]
+        var item = library.value.first { $0.id == id }!
+        let originals = item.resources.filter { $0.kind.original == nil }
+        let edits = originals.map { resource in
+            let kind = edited[resource.kind]!
+            contents.change { $0["\(id) \(kind.rawValue)"] = Data("\(id) \(kind) \(version)".utf8) }
+            return PhotoResource(kind: kind, name: "\(version) \(resource.name)", contentType: resource.contentType)
+        }
+        let changedAt = Date(timeIntervalSince1970: Double(exports.value + version.count + 1000))
+        item = PhotoItem(
+            id: id, takenAt: item.takenAt, changedAt: changedAt, resources: originals + edits)
+        library.change { library in library[library.firstIndex { $0.id == id }!] = item }
+    }
+}
+
+struct EditedPhotoTests {
+    private func items(_ world: PhotoWorld) async throws -> [BackedUpItem] {
+        let vault = try world.vaults.current()
+        return BackedUpItem.grouping(world.server.stored.value.map(\.file).map(vault.reveal))
+    }
+
+    @Test(arguments: [false, true])
+    func run_EditedLivePhoto_SendsBothAsOneItem(encrypts: Bool) async throws {
+        var world = PhotoWorld()
+        world.encrypts = encrypts
+        world.photos.take("a", at: 1, live: true)
+        world.photos.edit("a")
+
+        let (_, status) = try await world.run()
+
+        #expect(status.backedUp == 1)
+        let found = try await items(world)
+        #expect(found.count == 1 && found[0].files.count == 4 && found[0].originals.count == 2)
+        for original in found[0].originals {
+            #expect(found[0].edit(of: original)?.editOf == original.id)
+        }
+    }
+
+    @Test func run_EditedAfterBackup_SendsOnlyTheEdit() async throws {
+        let world = PhotoWorld()
+        world.photos.take("a", at: 1)
+        _ = try await world.run()
+        world.photos.edit("a")
+
+        _ = try await world.run()
+
+        #expect(world.server.sent.value.map(\.name) == ["a.heic", "first a.heic"])
+        #expect(world.server.sent.value[1].editOf == world.server.sent.value[0].id)
+    }
+
+    @Test func run_BackToAnEarlierEdit_SendsItAgainUnderANewId() async throws {
+        let world = PhotoWorld()
+        world.photos.take("a", at: 1)
+        for version in ["first", "second", "first"] {
+            world.photos.edit("a", version)
+            _ = try await world.run()
+        }
+
+        let sent = world.server.sent.value
+        #expect(sent.map(\.name) == ["a.heic", "first a.heic", "second a.heic", "first a.heic"])
+        #expect(sent[3].id != sent[1].id)
+        let found = try await items(world)
+        #expect(found[0].edit(of: found[0].originals[0])?.id == sent[3].id)
+    }
+
+    @Test func run_OriginalDeletedFromTheServer_DoesNotSendALaterEdit() async throws {
+        let world = PhotoWorld()
+        world.photos.take("a", at: 1)
+        _ = try await world.run()
+        try await world.backup.remove(try await items(world)[0])
+        world.photos.edit("a")
+
+        _ = try await world.run()
+
+        #expect(world.server.stored.value.isEmpty && world.server.sent.value.count == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func restore_EditedItems_PutsBackOriginalAndEditAsOne(encrypts: Bool) async throws {
+        var world = PhotoWorld()
+        world.encrypts = encrypts
+        world.photos.take("live", at: 2, live: true)
+        world.photos.take("clip", at: 1, video: true)
+        world.photos.edit("live")
+        world.photos.edit("clip")
+        _ = try await world.run()
+        world.photos.library.value = []
+        let found = try await items(world)
+
+        let result = try await world.restores.restore(found) { _ in }
+        let again = try await world.restores.restore(found) { _ in }
+
+        #expect(result == RestoreResult(restored: 2) && again == RestoreResult(alreadyOnDevice: 2))
+        #expect(
+            world.photos.added.value.map(\.kinds) == [
+                [.photo, .pairedVideo, .editedPhoto, .editedPairedVideo], [.video, .editedVideo],
+            ])
+    }
+
+    @Test func presence_EditUndoneOnTheDevice_StillCountsAsThere() async throws {
+        let world = PhotoWorld()
+        world.photos.take("a", at: 1)
+        world.photos.edit("a")
+        _ = try await world.run()
+        world.photos.library.value = []
+        world.photos.take("a", at: 1)
+        _ = try await world.run()
+
+        let found = try await items(world)
+        let presence = try await world.device.presence(of: found)
+        let result = try await world.restores.restore(found) { _ in }
+
+        #expect(presence.onDevice.values.sorted() == ["a"])
+        #expect(result == RestoreResult(alreadyOnDevice: 1))
+    }
+
+    @Test func planRemoval_EditBackedUpOrNot_IsRemovedOnlyWhenItIs() async throws {
+        let world = PhotoWorld()
+        world.photos.take("a", at: 2)
+        world.photos.take("b", at: 1)
+        world.photos.edit("a")
+        _ = try await world.run()
+        world.photos.edit("b")
+
+        let plan = try await world.device.planRemoval(of: try await items(world))
+
+        #expect(plan.candidates.map(\.id) == ["a"])
+    }
+
+    @Test func thumbnail_EditedItem_IsOfTheEditedVersion() async throws {
+        let world = PhotoWorld()
+        world.server.keepsThumbnails.value = true
+        world.photos.take("a", at: 1)
+        _ = try await world.run()
+        world.photos.edit("a")
+        _ = try await world.run()
+
+        let found = try await items(world)
+
+        #expect(await world.device.thumbnail(of: found[0], onDeviceAs: "a") == Data("picture a".utf8))
     }
 }
 
@@ -986,6 +1148,9 @@ private struct FullDisk: LocalFileAccessor {
 
     func read(_ url: URL, consume: (Data) throws -> Void) throws { try files.read(url, consume: consume) }
     func copy(_ url: URL, from offset: Int64, to destination: URL) throws { throw SanctuaryError.deviceStorage }
+    func write(_ destination: URL, _ body: ((Data) throws -> Void) throws -> Void) throws {
+        throw SanctuaryError.deviceStorage
+    }
     func newFile() throws -> URL { try files.newFile() }
     func rename(_ url: URL, to name: String) throws -> URL { try files.rename(url, to: name) }
     func remove(_ url: URL) { files.remove(url) }
@@ -1078,7 +1243,7 @@ private struct FullDisk: LocalFileAccessor {
     private let world = PhotoWorld()
 
     private var pictures: [Data] {
-        world.server.pictures.value.values.sorted { $0.lexicographicallyPrecedes($1) }
+        world.server.pictures.value.values.map(\.content).sorted { $0.lexicographicallyPrecedes($1) }
     }
 
     @Test func run_ServerKeepsThumbnails_SendsOneForEachFile() async throws {
@@ -1166,7 +1331,7 @@ private struct FullDisk: LocalFileAccessor {
         world.rule.unmetered.value = wifiOnly
         var file = Sample.remoteFile()
         file.hasThumbnail = true
-        world.server.pictures.value[file.id] = Data("server".utf8)
+        world.server.pictures.value[file.id] = SealedRecord(content: Data("server".utf8))
         let item = BackedUpItem.grouping([file])[0]
 
         #expect(await world.device.thumbnail(of: item, onDeviceAs: nil) == Data("server".utf8))

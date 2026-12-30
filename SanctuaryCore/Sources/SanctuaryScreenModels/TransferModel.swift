@@ -120,7 +120,7 @@ public final class TransferModel {
             guard access == .full || access == .limited else {
                 stop(
                     "Nothing was uploaded, because FreeHold is not allowed to see your photos. Allow it in iOS Settings, "
-                        + "under Apps, FreeHold Sanctuary, Photos.")
+                        + "under Apps, FreeHold, Photos.")
                 return
             }
             let files = if let libraryID { try await backup.originals(ofItem: libraryID) } else { [FileToUpload]() }

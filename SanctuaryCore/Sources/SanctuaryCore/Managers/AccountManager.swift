@@ -19,12 +19,17 @@ public struct DefaultAccountManager: AccountManager {
     private let addresses: any ServerAddressEngine
     private let authorization: any AuthorizationEngine
     private let accessTokens: any AccessTokenEngine
+    private let keys: any KeyAccessor
+    private let syncStates: any SyncStateAccessor
 
     public init(
         accounts: any AccountAccessor, servers: any ServerConnectionAccessor,
         providers: any IdentityProviderAccessor, page: any SignInPageAccessor, addresses: any ServerAddressEngine,
-        authorization: any AuthorizationEngine, accessTokens: any AccessTokenEngine
+        authorization: any AuthorizationEngine, accessTokens: any AccessTokenEngine,
+        keys: any KeyAccessor, syncStates: any SyncStateAccessor
     ) {
+        self.syncStates = syncStates
+        self.keys = keys
         self.accounts = accounts
         self.servers = servers
         self.providers = providers
@@ -62,7 +67,17 @@ public struct DefaultAccountManager: AccountManager {
             throw SanctuaryError.signInFailed
         }
 
-        try accounts.save(Account(connection: connection, tokens: accessTokens.tokens(from: grant, replacing: nil)))
+        let tokens = accessTokens.tokens(from: grant, replacing: nil)
+        // A sign-in that ran out leaves no sign-out behind it, so this may be somebody else. What was synced and
+        // settled belongs to one account.
+        let previous = try? accounts.load()
+        if previous?.connection.server != connection.server || tokens.identity == nil
+            || previous?.tokens.identity != tokens.identity
+        {
+            try syncStates.removeAll()
+            try keys.forget(connection.server)
+        }
+        try accounts.save(Account(connection: connection, tokens: tokens))
         return connection.server
     }
 
@@ -70,6 +85,12 @@ public struct DefaultAccountManager: AccountManager {
         // Forget the account even when it cannot be read.
         let account = try? accounts.load()
         try accounts.delete()
+        // What was synced belongs to this account. Without this the next one would be told of deletes.
+        try? syncStates.removeAll()
+        // The next person to sign in settles encryption anew. The private key stays for when this one returns.
+        if let server = account?.connection.server {
+            try keys.forget(server)
+        }
 
         guard let account, let token = account.tokens.refreshToken else { return }
         // Best effort: the provider may be out of reach, and the user is signed out here either way.

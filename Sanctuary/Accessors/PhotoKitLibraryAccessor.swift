@@ -4,7 +4,7 @@ import SanctuaryCore
 import UIKit
 import UniformTypeIdentifiers
 
-/// The iPhone's photo library. Only originals are read, not edited versions.
+/// The iPhone's photo library. Of an edited item both the original and the edited version are read.
 struct PhotoKitLibraryAccessor: PhotoLibraryAccessor {
     func access() -> PhotoAccess {
         Self.access(PHPhotoLibrary.authorizationStatus(for: .readWrite))
@@ -26,14 +26,18 @@ struct PhotoKitLibraryAccessor: PhotoLibraryAccessor {
         var items: [PhotoItem] = []
         assets.enumerateObjects { asset, _, _ in
             let all = PHAssetResource.assetResources(for: asset)
-            let resources = all.compactMap(Self.resource)
+            let resources = all.compactMap { Self.resource($0, among: all) }
+                .sorted { $0.kind.original == nil && $1.kind.original != nil }
+            // The note of how it was edited is left out: the edited version itself is kept.
+            let notes = resources.contains { $0.kind.original != nil }
+                ? all.count { $0.type == .adjustmentData } : 0
             if !resources.isEmpty {
                 items.append(
                     PhotoItem(
                         id: asset.localIdentifier, takenAt: asset.creationDate, changedAt: asset.modificationDate,
                         resources: resources,
                         // An edit and a RAW file are further resources. A burst stands for shots not listed here.
-                        hasUnsavedParts: resources.count != all.count || asset.representsBurst))
+                        hasUnsavedParts: resources.count + notes != all.count || asset.representsBurst))
             }
         }
         return items
@@ -42,7 +46,7 @@ struct PhotoKitLibraryAccessor: PhotoLibraryAccessor {
     func export(_ resource: PhotoResource, ofItem id: String, to destination: URL) async throws {
         guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject,
             let original = PHAssetResource.assetResources(for: asset)
-                .first(where: { Self.resource($0)?.kind == resource.kind })
+                .first(where: { Self.kind($0.type) == resource.kind })
         else {
             throw SanctuaryError.photoUnavailable
         }
@@ -59,6 +63,22 @@ struct PhotoKitLibraryAccessor: PhotoLibraryAccessor {
     func add(_ resources: [RestoredResource], takenAt: Date?) async throws -> String? {
         // The change block runs before the call returns, and is the only writer.
         nonisolated(unsafe) var made: String?
+        // Photos takes an edited version only with a note of who edited it. With it, "Revert" gives the original back.
+        // Photos refuses the note as data, so it goes in a file.
+        var note: URL?
+        if resources.contains(where: { $0.kind.original != nil }) {
+            let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).plist")
+            try PropertyListSerialization.data(
+                fromPropertyList: [
+                    "adjustmentFormatIdentifier": Bundle.main.bundleIdentifier ?? "FreeHoldSanctuary",
+                    "adjustmentFormatVersion": "1", "adjustmentData": Data("restored".utf8),
+                    "adjustmentRenderTypes": 0,
+                ] as [String: Any], format: .binary, options: 0
+            ).write(to: file)
+            note = file
+        }
+        let noteFile = note
+        defer { noteFile.map { try? FileManager.default.removeItem(at: $0) } }
         do {
             try await PHPhotoLibrary.shared().performChanges {
                 let request = PHAssetCreationRequest.forAsset()
@@ -72,8 +92,14 @@ struct PhotoKitLibraryAccessor: PhotoLibraryAccessor {
                         case .photo: .photo
                         case .video: .video
                         case .pairedVideo: .pairedVideo
+                        case .editedPhoto: .fullSizePhoto
+                        case .editedVideo: .fullSizeVideo
+                        case .editedPairedVideo: .fullSizePairedVideo
                         }
                     request.addResource(with: type, fileURL: resource.url, options: options)
+                }
+                if let noteFile {
+                    request.addResource(with: .adjustmentData, fileURL: noteFile, options: nil)
                 }
             }
         } catch {
@@ -112,17 +138,29 @@ struct PhotoKitLibraryAccessor: PhotoLibraryAccessor {
         }
     }
 
-    private static func resource(_ original: PHAssetResource) -> PhotoResource? {
-        let kind: PhotoResource.Kind
-        switch original.type {
-        case .photo: kind = .photo
-        case .video: kind = .video
-        case .pairedVideo: kind = .pairedVideo
-        default: return nil
+    private static func kind(_ type: PHAssetResourceType) -> PhotoResource.Kind? {
+        switch type {
+        case .photo: .photo
+        case .video: .video
+        case .pairedVideo: .pairedVideo
+        case .fullSizePhoto: .editedPhoto
+        case .fullSizeVideo: .editedVideo
+        case .fullSizePairedVideo: .editedPairedVideo
+        default: nil
+        }
+    }
+
+    private static func resource(_ found: PHAssetResource, among all: [PHAssetResource]) -> PhotoResource? {
+        guard let kind = kind(found.type) else { return nil }
+        var name = found.originalFilename
+        // Photos calls every edited version "FullSizeRender", which says nothing in a list.
+        if let original = kind.original, let source = all.first(where: { Self.kind($0.type) == original }) {
+            name = "\((source.originalFilename as NSString).deletingPathExtension) (edited)."
+                + (found.originalFilename as NSString).pathExtension
         }
         return PhotoResource(
-            kind: kind, name: original.originalFilename,
-            contentType: UTType(original.uniformTypeIdentifier)?.preferredMIMEType ?? "application/octet-stream")
+            kind: kind, name: name,
+            contentType: UTType(found.uniformTypeIdentifier)?.preferredMIMEType ?? "application/octet-stream")
     }
 
     private static func access(_ status: PHAuthorizationStatus) -> PhotoAccess {
