@@ -263,3 +263,9 @@ final class FakeKeys: KeyAccessor {
         started.change { $0[server] = publicKey }
     }
 }
+
+final class FakeSetup: SetupAccessor {
+    let pending = Shared(false)
+    func isPending() -> Bool { pending.value }
+    func setPending(_ value: Bool) { pending.change { $0 = value } }
+}

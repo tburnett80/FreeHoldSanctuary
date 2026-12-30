@@ -11,17 +11,9 @@ struct BackupView: View {
         NavigationStack {
             List {
                 Section {
-                    Toggle(
-                        "Back up my photos",
-                        isOn: Binding(
-                            get: { model.settings.isOn },
-                            set: { isOn in
-                                if isOn {
-                                    Task { await model.turnOn() }
-                                } else {
-                                    model.turnOff()
-                                }
-                            }))
+                    if !model.settings.isOn {
+                        Text("Photo backup is off. Turn it on in Settings.")
+                    }
                 } footer: {
                     Text(
                         isEncrypted
@@ -35,24 +27,40 @@ struct BackupView: View {
                 }
             }
             .navigationTitle("Backup")
-            .alert("FreeHold", isPresented: showsMessage, presenting: model.message) { _ in
-                Button("OK") {}
-            } message: { message in
-                Text(message)
-            }
+            .backupMessage(model)
         }
+    }
+
+    /// Why nothing is being sent just now, if there is something to say.
+    private var notice: String? {
+        // The state itself says this below.
+        if model.state == .waitingForWiFi { return nil }
+        if model.isHeldBack { return "Waiting for Wi-Fi. Wi-Fi only is on in Settings." }
+        if model.isOffline { return "No connection. Uploading carries on when it returns." }
+        if model.isUnreachable { return "Cannot reach the server. It is tried again by itself." }
+        guard let seconds = model.status.retryingIn else { return nil }
+        // Before anything is counted, what failed is reaching the server.
+        let problem = model.status.total == 0 ? "Cannot reach the server yet." : "A temporary problem."
+        return "\(problem) Trying again in \(seconds) seconds."
+    }
+
+    private var isNotCounted: Bool {
+        model.status.total == 0 && (notice != nil || model.state == .waitingForWiFi)
     }
 
     private var progress: some View {
         Section {
             VStack(alignment: .leading, spacing: 4) {
-                // A large library takes a while to read, and until then there is nothing to count.
-                Text(
-                    model.isRunning && model.status.total == 0
-                        ? "Checking your photos..."
-                        : "\(model.status.backedUp) of \(model.status.total) backed up"
-                )
-                .font(.headline)
+                // Nothing has been counted when a run could not start, and "0 of 0" would say nothing.
+                if !isNotCounted {
+                    // A large library takes a while to read, and until then there is nothing to count.
+                    Text(
+                        model.isRunning && model.status.total == 0
+                            ? "Checking your photos..."
+                            : "\(model.status.backedUp) of \(model.status.total) backed up"
+                    )
+                    .font(.headline)
+                }
                 if let lastBackup = model.lastBackup {
                     Text("Last complete backup \(lastBackup.formatted(date: .abbreviated, time: .shortened))")
                         .font(.caption)
@@ -65,8 +73,8 @@ struct BackupView: View {
                     ProgressView(value: model.status.fraction)
                 }
             }
-            if let seconds = model.status.retryingIn {
-                Text("A temporary problem. Trying again in \(seconds) seconds.")
+            if let notice {
+                Text(notice)
                     .foregroundStyle(.secondary)
             }
             switch model.state {
@@ -87,7 +95,9 @@ struct BackupView: View {
         } footer: {
             VStack(alignment: .leading) {
                 if model.isRunning {
-                    Text("Keep the app open until this finishes.")
+                    Text(
+                        "The file being sent carries on if you go to the Home Screen. Swiping FreeHold away pauses "
+                            + "uploads until you open it again.")
                 }
                 if model.isLimited {
                     Text("Only the photos you selected are backed up.")
@@ -153,10 +163,6 @@ struct BackupView: View {
         case .uploading: "Uploading"
         case .backedUp: "Backed up"
         }
-    }
-
-    private var showsMessage: Binding<Bool> {
-        Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })
     }
 }
 

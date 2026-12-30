@@ -34,7 +34,10 @@ public struct HTTPAccountKeyAccessor: AccountKeyAccessor {
     }
 
     public func publicKey(on server: URL, accessToken: String) async throws -> ServerKey {
-        let (data, status) = try await http.data(for: Self.request(server, accessToken))
+        var request = Self.request(server, accessToken)
+        // Asked for before anything else is done, so an unreachable server must not hold the app long.
+        request.timeoutInterval = 15
+        let (data, status) = try await http.data(for: request)
         switch status {
         case 200:
             guard let body = try? JSONDecoder().decode(KeyBody.self, from: data) else {

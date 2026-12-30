@@ -1,3 +1,4 @@
+import SanctuaryCore
 import SanctuaryScreenModels
 import SwiftUI
 
@@ -11,6 +12,7 @@ struct SettingsView: View {
     let usage: UsageModel
     @State private var userName: String?
     @State private var asksToSignOut = false
+    @State private var openedSync: SyncKind?
 
     var body: some View {
         NavigationStack {
@@ -44,37 +46,12 @@ struct SettingsView: View {
                         }
                     }
                 }
-                Section("Sync") {
-                    NavigationLink {
-                        SyncView(model: contacts)
-                    } label: {
-                        LabeledContent("Contacts", value: contacts.isOn ? "On" : "Off")
-                    }
-                    NavigationLink {
-                        SyncView(model: events)
-                    } label: {
-                        LabeledContent("Calendar", value: events.isOn ? "On" : "Off")
-                    }
-                }
+                BackupSwitches(backup: backup, contacts: contacts, events: events, opened: $openedSync)
                 EncryptionSettingsSection(model: encryption)
-                Section {
-                    Toggle(
-                        "Wi-Fi only",
-                        isOn: Binding(
-                            get: { backup.settings.wifiOnly },
-                            set: { value in backup.change { $0.wifiOnly = value } }))
-                    Toggle(
-                        "Include videos",
-                        isOn: Binding(
-                            get: { backup.settings.includesVideos },
-                            set: { value in backup.change { $0.includesVideos = value } }))
-                } header: {
-                    Text("Backup")
-                } footer: {
-                    Text("Wi-Fi only also covers +, restoring, and saving or sharing a copy.")
-                }
             }
             .navigationTitle("Settings")
+            .syncBeingTurnedOn($openedSync, contacts: contacts, events: events)
+            .backupMessage(backup)
         }
         .onAppear { userName = app.userName() }
         .task { await usage.load() }

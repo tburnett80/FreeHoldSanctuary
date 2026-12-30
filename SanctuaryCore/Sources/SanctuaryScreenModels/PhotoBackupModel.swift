@@ -26,7 +26,14 @@ public final class PhotoBackupModel {
     /// Whether only the photos the user picked are backed up.
     public private(set) var isLimited = false
     public var message: String?
+    /// The last run stopped because the server did not answer. It is tried again without being asked.
+    public private(set) var isUnreachable = false
+    /// Nil until the device has said.
+    public private(set) var connection: Connection?
 
+    private let network: any NetworkAccessor
+    private let retryAfter: Duration
+    private var retrying: Task<Void, Never>?
     private let backup: any PhotoBackupManager
     private let photos: any PhotoLibraryAccessor
     private let store: any BackupSettingsAccessor
@@ -38,8 +45,11 @@ public final class PhotoBackupModel {
 
     public init(
         backup: any PhotoBackupManager, photos: any PhotoLibraryAccessor, settings: any BackupSettingsAccessor,
+        network: any NetworkAccessor, retryAfter: Duration = .seconds(60),
         now: @escaping @Sendable () -> Date = { Date() }, onSignInExpired: @escaping @MainActor () -> Void
     ) {
+        self.network = network
+        self.retryAfter = retryAfter
         self.backup = backup
         self.photos = photos
         self.store = settings
@@ -57,6 +67,33 @@ public final class PhotoBackupModel {
 
     /// True while the phone should stay awake.
     public var isRunning: Bool { state == .running }
+
+    public var isOffline: Bool { connection == Connection.none }
+
+    /// Whether "Wi-Fi only" is keeping files from being sent just now.
+    public var isHeldBack: Bool { settings.wifiOnly && connection == .metered }
+
+    /// Follows the connection, and carries on when it can be used again. Returns when the screen that asked for it
+    /// stops.
+    public func watchConnection() async {
+        for await now in network.updates() {
+            connectionChanged(to: now)
+        }
+    }
+
+    private func connectionChanged(to now: Connection) {
+        let before = connection
+        connection = now
+        let usable = settings.wifiOnly ? now == .unmetered : now != .none
+        guard usable, before != nil, before != now, !pausedByUser else { return }
+        switch state {
+        case .waitingForWiFi: resume()
+        case .stopped where isUnreachable: resume()
+        // Still waiting to reach the server, so there is nothing to lose by starting over now.
+        case .running where status.retryingIn != nil && status.sending == nil: start()
+        default: break
+        }
+    }
 
     /// Starts a run if backup is on and the user has not paused it. Call when the app comes to the front.
     public func appeared() {
@@ -122,6 +159,8 @@ public final class PhotoBackupModel {
     }
 
     private func cancel() {
+        retrying?.cancel()
+        retrying = nil
         run?.cancel()
         run = nil
         generation += 1
@@ -132,6 +171,7 @@ public final class PhotoBackupModel {
     private func start(retryRefused: Bool = false) {
         cancel()
         state = .running
+        isUnreachable = false
         pausedByUser = false
         isLimited = photos.access() == .limited
         let current = generation
@@ -154,6 +194,10 @@ public final class PhotoBackupModel {
                     end(current, .stopped)
                     if error as? SanctuaryError == .signInExpired {
                         onSignInExpired()
+                    } else if error as? SanctuaryError == .unreachable {
+                        // Said on the screen, not as an alert, as it mends itself.
+                        isUnreachable = true
+                        retryLater()
                     } else {
                         message = errorText(for: error)
                     }
@@ -161,6 +205,15 @@ public final class PhotoBackupModel {
             } onCancel: {
                 working.cancel()
             }
+        }
+    }
+
+    /// For a server that was off: the connection does not change when it comes back.
+    private func retryLater() {
+        retrying = Task { [weak self, retryAfter] in
+            try? await Task.sleep(for: retryAfter)
+            guard !Task.isCancelled, let self, state == .stopped, isUnreachable else { return }
+            resume()
         }
     }
 

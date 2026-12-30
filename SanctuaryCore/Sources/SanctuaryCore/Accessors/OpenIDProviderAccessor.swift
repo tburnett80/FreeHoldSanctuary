@@ -122,6 +122,7 @@ public struct OpenIDProviderAccessor: IdentityProviderAccessor {
 
     private static func form(_ fields: [(String, String)], to endpoint: URL) -> URLRequest {
         var request = URLRequest(url: endpoint)
+        request.timeoutInterval = 15
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data(

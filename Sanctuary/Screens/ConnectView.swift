@@ -7,6 +7,12 @@ struct ConnectView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if !app.isSigningInAgain {
+                    SetupStepHeader(
+                        step: 1, title: "Connect to your server",
+                        why: "FreeHold keeps your backup on a server that you or someone you trust runs. "
+                            + "Give its address and sign in.")
+                }
                 Section {
                     TextField("freehold.example.com", text: $app.serverAddress)
                         .keyboardType(.URL)
@@ -39,7 +45,7 @@ struct ConnectView: View {
                     }
                 }
             }
-            .navigationTitle("FreeHold")
+            .navigationTitle(app.isSigningInAgain ? "FreeHold" : "Setup")
         }
     }
 

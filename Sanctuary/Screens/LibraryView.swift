@@ -481,8 +481,9 @@ private struct ItemCell: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(name)\(isOnPhone ? "" : ", not on this iPhone")")
             .accessibilityAddTraits(isSelected ? .isSelected : [])
-            .task(id: isOnPhone) {
-                if picture == nil, let data = await model.thumbnail(of: item) {
+            // Again when another version is now the one to show, such as after an edit was undone.
+            .task(id: "\(isOnPhone) \(item.shownVersion)") {
+                if let data = await model.thumbnail(of: item) {
                     picture = UIImage(data: data)
                 }
             }

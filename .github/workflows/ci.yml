@@ -1,0 +1,48 @@
+# Tests and builds the app on every pull request and push to main. Publishes nothing and signs nothing.
+#
+# Uses only this repository. The tests that need a FreeHold server are left out; scripts/test.sh runs them.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to a pull request replaces the run before it.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  app:
+    name: Test and build (macOS)
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Test the package
+        working-directory: SanctuaryCore
+        run: swift test -Xswiftc -warnings-as-errors
+
+      - name: Build the app for the simulator
+        run: >-
+          xcodebuild -project FreeHoldSanctuary.xcodeproj -scheme FreeHoldSanctuary
+          -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+
+  # The package must also build and pass on Linux, where the 80% coverage gate is.
+  package-linux:
+    name: Test and coverage (Linux)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Test
+        run: ./scripts/test.sh --unit

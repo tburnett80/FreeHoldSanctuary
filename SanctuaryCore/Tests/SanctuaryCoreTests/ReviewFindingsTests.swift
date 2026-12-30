@@ -18,7 +18,7 @@ import Testing
             authorization: DefaultAuthorizationEngine { TestSha256() },
             accessTokens: DefaultAccessTokenEngine(
                 accounts: accounts, providers: providers, addresses: addresses, now: { Sample.now }),
-            keys: keys, syncStates: states)
+            keys: keys, syncStates: states, setup: FakeSetup())
         _ = try await manager.signIn(to: address)
     }
 

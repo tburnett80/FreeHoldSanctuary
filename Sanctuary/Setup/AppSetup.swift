@@ -75,7 +75,8 @@ final class AppSetup {
                 authorization: DefaultAuthorizationEngine(makeSha256: makeSha256),
                 accessTokens: accessTokens,
                 keys: keys,
-                syncStates: syncStates))
+                syncStates: syncStates,
+                setup: UserDefaultsSetupAccessor()))
         let checksums = DefaultChecksumEngine(files: Self.localFiles, makeSha256: makeSha256)
         let remoteFiles = HTTPRemoteFileAccessor(http: HTTPClient(background: uploads))
         encryption = DefaultEncryptionManager(
@@ -135,7 +136,8 @@ final class AppSetup {
     func makeBackupModel() -> PhotoBackupModel {
         if let backupModel { return backupModel }
         let model = PhotoBackupModel(
-            backup: photoBackup, photos: photos, settings: UserDefaultsBackupSettingsAccessor()
+            backup: photoBackup, photos: photos, settings: UserDefaultsBackupSettingsAccessor(),
+            network: PathNetworkAccessor()
         ) { [app] in app.signInExpired() }
         backupModel = model
         return model
@@ -148,7 +150,7 @@ final class AppSetup {
 
     /// Backs up what is new while the app is not in front.
     func backUpWhileAway() async {
-        guard app.server != nil else { return }
+        guard app.server != nil, !app.isSettingUp else { return }
         scheduleBackgroundBackup()
         let encryption = makeEncryptionModel()
         // Another device may have changed things since, so this is settled before anything is sent.

@@ -63,7 +63,7 @@ struct EncryptionIntegrationTests {
             addresses: DefaultServerAddressEngine(allowsLocalHTTP: true),
             authorization: DefaultAuthorizationEngine(makeSha256: { CryptoKitSha256() }),
             accessTokens: accessTokens, keys: keys,
-            syncStates: DiskSyncStateAccessor(folder: state.url))
+            syncStates: DiskSyncStateAccessor(folder: state.url), setup: FakeSetup())
         _ = try await account.signIn(to: testServer!)
     }
 
@@ -112,7 +112,7 @@ struct ApprovalIntegrationTests {
             authorization: DefaultAuthorizationEngine(makeSha256: { CryptoKitSha256() }),
             accessTokens: accessTokens, keys: keys,
             syncStates: DiskSyncStateAccessor(
-                folder: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)))
+                folder: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)), setup: FakeSetup())
         _ = try await account.signIn(to: testServer!)
         let encryption = DefaultEncryptionManager(
             accessTokens: accessTokens, accountKeys: HTTPAccountKeyAccessor(http: http),

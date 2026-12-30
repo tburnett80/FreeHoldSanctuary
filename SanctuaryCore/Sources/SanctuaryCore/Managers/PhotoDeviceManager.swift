@@ -79,6 +79,11 @@ public struct DefaultPhotoDeviceManager: PhotoDeviceManager {
             var picture: Data? = nil
             if let id {
                 picture = await photos.thumbnail(ofItem: id)
+                // A picture of an edited item is shown, but never kept as the original's.
+                if let picture, file.editOf == nil,
+                    (try? await photos.items(ids: [id]))?.first?.hasAdjustments == true {
+                    return picture
+                }
             }
             // "Wi-Fi only" holds here too: the request does not go over mobile data.
             if picture == nil, file.hasThumbnail == true, let access = try? await accessTokens.access() {
@@ -148,7 +153,11 @@ public struct DefaultPhotoDeviceManager: PhotoDeviceManager {
         guard !still.isEmpty else { return 0 }
         // While they are still here to take a picture of.
         for candidate in still {
-            guard let first = candidate.checksums.first.map(vault.mark), thumbnails.load(first) == nil,
+            // The picture is of the item as it looks now, so of its edited version when it has one.
+            let shown = now[candidate.id]?.resources.firstIndex { $0.kind.original != nil } ?? 0
+            guard candidate.checksums.indices.contains(shown) else { continue }
+            let first = vault.mark(candidate.checksums[shown])
+            guard thumbnails.load(first) == nil,
                 let picture = await photos.thumbnail(ofItem: candidate.id)
             else { continue }
             thumbnails.save(picture, for: first)

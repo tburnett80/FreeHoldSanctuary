@@ -4,6 +4,17 @@ import SanctuaryCore
 
 /// Asks the system what kind of connection the device has now.
 struct PathNetworkAccessor: NetworkAccessor {
+    func updates() -> AsyncStream<Connection> {
+        AsyncStream { updates in
+            let monitor = NWPathMonitor()
+            monitor.pathUpdateHandler = { path in
+                updates.yield(path.status != .satisfied ? .none : path.isExpensive ? .metered : .unmetered)
+            }
+            updates.onTermination = { _ in monitor.cancel() }
+            monitor.start(queue: DispatchQueue(label: "network.updates"))
+        }
+    }
+
     func isExpensive() async -> Bool {
         let monitor = NWPathMonitor()
         defer { monitor.cancel() }

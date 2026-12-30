@@ -9,6 +9,9 @@ public protocol AccountManager: Sendable {
     func signIn(to serverAddress: String) async throws -> URL
     /// Always forgets the account on this device, even when the provider cannot be told.
     func signOut() async throws
+    /// Whether a new sign-in has not yet been through setup.
+    func isSettingUp() -> Bool
+    func finishSetup()
 }
 
 public struct DefaultAccountManager: AccountManager {
@@ -21,13 +24,15 @@ public struct DefaultAccountManager: AccountManager {
     private let accessTokens: any AccessTokenEngine
     private let keys: any KeyAccessor
     private let syncStates: any SyncStateAccessor
+    private let setup: any SetupAccessor
 
     public init(
         accounts: any AccountAccessor, servers: any ServerConnectionAccessor,
         providers: any IdentityProviderAccessor, page: any SignInPageAccessor, addresses: any ServerAddressEngine,
         authorization: any AuthorizationEngine, accessTokens: any AccessTokenEngine,
-        keys: any KeyAccessor, syncStates: any SyncStateAccessor
+        keys: any KeyAccessor, syncStates: any SyncStateAccessor, setup: any SetupAccessor
     ) {
+        self.setup = setup
         self.syncStates = syncStates
         self.keys = keys
         self.accounts = accounts
@@ -46,6 +51,10 @@ public struct DefaultAccountManager: AccountManager {
     public func currentUser() throws -> String? {
         try accounts.load()?.tokens.userName
     }
+
+    public func isSettingUp() -> Bool { setup.isPending() }
+
+    public func finishSetup() { setup.setPending(false) }
 
     public func signIn(to serverAddress: String) async throws -> URL {
         let connection = try await servers.connection(to: addresses.parse(serverAddress))
@@ -76,6 +85,8 @@ public struct DefaultAccountManager: AccountManager {
         {
             try syncStates.removeAll()
             try keys.forget(connection.server)
+            // Not when the same user signs in again after a sign-in ran out.
+            setup.setPending(true)
         }
         try accounts.save(Account(connection: connection, tokens: tokens))
         return connection.server
@@ -85,6 +96,7 @@ public struct DefaultAccountManager: AccountManager {
         // Forget the account even when it cannot be read.
         let account = try? accounts.load()
         try accounts.delete()
+        setup.setPending(false)
         // What was synced belongs to this account. Without this the next one would be told of deletes.
         try? syncStates.removeAll()
         // The next person to sign in settles encryption anew. The private key stays for when this one returns.

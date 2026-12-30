@@ -32,7 +32,7 @@ struct ServerIntegrationTests {
             accounts: accounts, servers: HTTPServerConnectionAccessor(http: http), providers: providers,
             page: KeycloakPage(), addresses: addresses,
             authorization: DefaultAuthorizationEngine(makeSha256: makeSha256), accessTokens: accessTokens,
-            keys: FakeKeys(), syncStates: DiskSyncStateAccessor(folder: folder.url.appending(path: "sync")))
+            keys: FakeKeys(), syncStates: DiskSyncStateAccessor(folder: folder.url.appending(path: "sync")), setup: FakeSetup())
         backup = DefaultBackupManager(
             accessTokens: accessTokens, checksums: DefaultChecksumEngine(files: local, makeSha256: makeSha256),
             remoteFiles: HTTPRemoteFileAccessor(http: http), localFiles: local,

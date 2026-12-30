@@ -32,6 +32,7 @@ Only debug builds, which is what Run makes, accept HTTP, and only to local addre
 ## Develop
 
 - `./scripts/test.sh` tests everything that does not need a Mac. It only needs Docker.
+- Every pull request is tested and built by GitHub Actions; see [Testing](docs/TESTING.md).
 - [Architecture](docs/ARCHITECTURE.md): where code lives and what may call what.
 - [Standards](docs/STANDARDS.md): rules for any change.
 - [Testing](docs/TESTING.md): what is tested, where and how.

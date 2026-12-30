@@ -34,6 +34,10 @@ Screen (SwiftUI) -> Screen model -> Manager -> Engine
 4. The provider sends the user back to `freehold://signin` with a code, which the app redeems for tokens.
 5. The account is saved in the Keychain. Access tokens are renewed when they are about to expire.
 
+## Setup
+
+A new sign-in is walked through Setup: connecting (step 1), encryption (step 2, which includes waiting for an admin's approval and adding a key on a second device) and choosing what to back up (step 3). That it is not finished is kept on the device (`SetupAccessor`), so closing the app returns to the step left. Signing in again as the same user after access ran out is not Setup. Signing in after signing out is, also to the same account, because signing out forgets the encryption choice and contact and calendar sync. Nothing is backed up in the background until it is finished.
+
 ## Encryption
 
 Settled once per account, right after signing in, and nothing is sent before it is (`EncryptionManager`). The server holds the public key only. A device that lacks the private key asks for it, and takes it only when it gives the server's public key. An account that has files and no key stays unencrypted until the user turns encryption on in Settings, and one this device encrypts is never sent to in the clear, whatever the server says.
@@ -89,19 +93,19 @@ After an error the copy and its ID are kept, so trying again never stores a file
 2. An original not on the server is copied out of the photo library, sent with the date it was taken, and the copy removed. The photo and video of a Live Photo share a group ID.
 3. Checksums are kept on the device, so each original is read once. Whether it is backed up is always decided by the server's list, so reinstalling never stores anything twice.
 
-It runs only while the app is open, apart from the short time iOS gives to finish a send after the app is left.
+It runs while the app is open, and when iOS wakes the app (see above).
 
-The Backup tab shows the count and the last complete run, and lists the items by Failed, Waiting, Uploading and Backed up.
+The Backup tab shows the count and the last complete run, and lists the items by Failed, Waiting, Uploading and Backed up. It has no switches; they are in Settings.
 
 ## Edited photos and videos
 
 An edited item is sent as its original and, marked as the edit of it (`FreeHold-Edit-Of`), the finished edited version Photos made. A Live Photo has both for the photo and for the video. The server keeps one edit per original: a newer one moves the one before to Recently deleted. The original is never replaced. An edit is not sent when its original is not on the server.
 
-On restore both go in as one item, with a note of who edited it, so "Revert" in Photos gives the original back. Photos' own record of the separate adjustments is not kept, so they cannot be changed one by one on a restored item. Undoing an edit on the device leaves the edit on the server, and a restore would bring it back, still revertible.
+On restore both go in as one item, with a note of who edited it, so "Revert" in Photos gives the original back. Photos' own record of the separate adjustments is not kept, so they cannot be changed one by one on a restored item. When an edit is undone on the device, the next backup moves the server's edit to Recently deleted and sends the original's picture again. It does so only when the device holds the item, Photos says it has no adjustments, and the edit is one this device recorded for that item, so a photo that is missing, not allowed or edited on another device is left alone. An edit this installation did not record, such as one sent before a reinstall, stays.
 
 ## Retrying
 
-A temporary problem (no connection, a transfer damaged on the way, a photo that could not be had, or the server answering 408, 429 or 5xx) is tried again after 2, 8 and 30 seconds. Anything else is not. A file is sent again with the same ID, and continues where it stopped (see below).
+A temporary problem (no connection, a transfer damaged on the way, a photo that could not be had, or the server answering 408, 429 or 5xx) is tried again after 2, 8 and 30 seconds. A server still unreachable is said so, without an alert, and tried again every minute while the app is open. A run that stopped waiting for Wi-Fi or for the server starts again when `NetworkAccessor` reports a usable connection. Small requests give up after 15 seconds. Anything else is not. A file is sent again with the same ID, and continues where it stopped (see below).
 
 A problem with one item is shown on that item and the run goes on; three server errors in a row, or a problem that affects everything, stop it. A file the server refused as too large is remembered and not sent again until "Retry failed".
 
@@ -128,7 +132,7 @@ Albums and favourites are not backed up.
 
 ## Pictures in the Library tab
 
-The phone makes a small picture of each item it holds, keeps it, and gives it to the server after the file itself (`ThumbnailEngine`, 256 KB at most). A backup also sends the ones the server is missing. A failure never counts against the backup, and the next run tries again.
+The phone makes a small picture of each item it holds, keeps it, and gives it to the server after the file itself (`ThumbnailEngine`, 256 KB at most). The phone shows an edited item as edited, so such a picture is never kept or sent as the original's: it belongs to the edit. A backup also sends the ones the server is missing. A failure never counts against the backup, and the next run tries again.
 
 For an item that is not on the device, such as after a reinstall, the Library loads the server's picture and keeps it. "Wi-Fi only" holds for these too, so on mobile data such items show their name. Servers before 0.2.3 keep no pictures.
 
@@ -152,15 +156,17 @@ The file goes to a temporary folder and its size and SHA-256 are compared with t
 
 ## Settings
 
+Every backup switch is in Settings: photos, videos, "Wi-Fi only", contacts and calendar. Setup's last step shows the same ones.
+
 "Wi-Fi only" covers every transfer of a photo or video (`NetworkRuleEngine`): requests are refused mobile data and hotspots, "+" waits for Wi-Fi, and restoring or saving a copy says why it cannot. Signing in, listing and deleting work on any connection.
 
 "+" sends only originals from Photos (automatic backup adds the edited versions), with their names and dates, as automatic backup does. The picker is used for the item's ID alone, because the copy it gives can be re-saved. When the app may not see the item, the user is asked to add it to the allowed photos, and nothing is uploaded without that.
 
 The server matches files by upload id only, so before "+" sends one the app looks for the same content in the library and in Recently deleted. "+" and automatic backup also share upload ids by checksum.
 
-The Settings tab shows the server and who is signed in (the name in the provider's ID token, for showing only), whether the backup is encrypted, the key to back up, signs out, shows how much is used and how long deleted items are kept, and holds "Wi-Fi only" and "Include videos".
+The Settings tab shows the server and who is signed in (the name in the provider's ID token, for showing only), whether the backup is encrypted, the key to back up, signs out, shows how much is used and how long deleted items are kept, and holds the backup switches.
 
 ## Not settled yet
 
-- Uploading while the app is in the background. Today the app has to stay open.
+- Uploading a whole library while the app is not open. Only what is already being sent goes on, and iOS picks when the app is woken.
 - How the phone reacts when the server refuses a large file before all of it was sent.
