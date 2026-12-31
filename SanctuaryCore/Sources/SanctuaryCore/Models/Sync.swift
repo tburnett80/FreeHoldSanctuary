@@ -137,6 +137,17 @@ public struct SyncResult: Equatable, Sendable {
 }
 
 /// A record in Recently deleted: one that was deleted, or a version that another device's change took the place of.
+/// A contact or event on the server, as it is listed.
+public struct ListedRecord: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let summary: RecordSummary
+
+    public init(id: UUID, summary: RecordSummary) {
+        self.id = id
+        self.summary = summary
+    }
+}
+
 public struct DeletedRecord: Identifiable, Equatable, Sendable {
     public let id: UUID
     public let summary: RecordSummary

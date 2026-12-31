@@ -11,6 +11,8 @@ public struct RemoteFile: Codable, Identifiable, Equatable, Sendable {
     public var takenAt: Date?
     /// Such as "2026-12", in the time where the photo was taken.
     public var takenMonth: String?
+    /// `takenAt` as it was written, with the offset of the place, which sealing the details again must keep.
+    public var takenAtText: String?
     /// Shared by files that make up one item.
     public let groupID: UUID?
     /// When the server erases the file for good. Nil unless it is in Recently deleted.

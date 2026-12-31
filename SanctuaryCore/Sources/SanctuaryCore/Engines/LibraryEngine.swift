@@ -8,6 +8,10 @@ public protocol LibraryEngine: Sendable {
     /// fits the server's, is read from the start. One that was interrupted carries on where it was.
     @discardableResult
     func update(report: @escaping @Sendable (LibraryProgress) -> Void) async throws -> LibraryIndex
+    /// The folders the server said it has, empty ones included, without asking it.
+    func savedFolders() async -> [String]
+    /// Asks the server for them and keeps the answer.
+    func updateFolders() async throws -> [String]
     /// Takes in a file the server has just stored, ahead of the next update.
     func add(_ file: RemoteFile) async throws
     /// A month's files with everything about them.
@@ -72,6 +76,30 @@ public actor DefaultLibraryEngine: LibraryEngine {
             listeners = []
         }
         return try await task.value
+    }
+
+    public func savedFolders() -> [String] {
+        guard saved() != nil else { return [] }
+        return (try? store.folders()) ?? []
+    }
+
+    public func updateFolders() async throws -> [String] {
+        let access = try await accessTokens.access()
+        let vault = try vaults.current()
+        let paths: [String]
+        if vault.isEncrypting {
+            // The server does not know their names. One that cannot be read is left out, and those that hold files are
+            // known from the files.
+            paths = try await remoteFiles.storedFolders(on: access.server, accessToken: access.accessToken)
+                .compactMap { folder in folder.info.flatMap { try? vault.folderPath($0, key: folder.key) } }
+        } else {
+            paths = try await remoteFiles.folders(on: access.server, accessToken: access.accessToken) ?? []
+        }
+        let folders = Set(paths.map(Folders.browsed)).subtracting([""]).sorted()
+        // Signed out, or signed in elsewhere, while the server was asked.
+        guard try accounts.load()?.connection.server == access.server else { throw SanctuaryError.signInExpired }
+        try store.save(folders: folders)
+        return folders
     }
 
     public func files(inMonth month: String) throws -> [RemoteFile] {
@@ -241,16 +269,7 @@ public actor DefaultLibraryEngine: LibraryEngine {
 
     private static func summary(of files: [RemoteFile]) -> MonthSummary {
         let live = files.filter { $0.deletedAt == nil }
-        var summary = MonthSummary(items: ItemCount(), files: live.count)
-        for item in BackedUpItem.grouping(live) {
-            let videos = item.isOnlyVideo ? 1 : 0
-            summary.items.all += 1
-            summary.items.videos += videos
-            if let folder = item.ownFolder {
-                summary.folders[folder, default: ItemCount()].all += 1
-                summary.folders[folder, default: ItemCount()].videos += videos
-            }
-        }
-        return summary
+        let items = BackedUpItem.grouping(live)
+        return MonthSummary(items: items.count, paths: Set(items.map(\.folderPath)), files: live.count)
     }
 }

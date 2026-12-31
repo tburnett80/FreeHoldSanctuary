@@ -26,7 +26,30 @@ import Testing
     }
 
     @Test func title_Top_IsNotShownAsAFolderName() {
-        #expect(Folders.title(of: "/") == "Top of Library" && Folders.title(of: "Family") == "Family")
+        #expect(Folders.title(of: "/") == "My files" && Folders.title(of: "Family") == "Family")
+    }
+
+    @Test func children_NamedFirstThenDatesNewestFirstAndUndatedLast() {
+        let paths = ["Undated", "2025/01", "2026/12", "2026/02", "beach", "Family/Scans", "Family", ""]
+        #expect(Folders.children(of: "", among: paths) == ["beach", "Family", "2026", "2025", "Undated"])
+        #expect(Folders.children(of: "2026", among: paths) == ["2026/12", "2026/02"])
+        #expect(Folders.children(of: "Family", among: paths) == ["Family/Scans"])
+        #expect(Folders.children(of: "Fam", among: paths).isEmpty)
+    }
+
+    @Test func name_MonthFolder_IsTheMonthsNameAndOthersTheirOwn() {
+        let december = Calendar.current.date(from: DateComponents(year: 2000, month: 12, day: 1))!
+        #expect(Folders.name(of: "2026/12") == december.formatted(.dateTime.month(.wide)))
+        for (path, name) in [("2026", "2026"), ("2026/13", "13"), ("Family/12", "12"), ("Family/Scans", "Scans")] {
+            #expect(Folders.name(of: path) == name)
+        }
+    }
+
+    @Test func trailAndWithin_FollowThePath() {
+        #expect(Folders.trail(to: "Family/Scans") == ["Family", "Family/Scans"] && Folders.trail(to: "").isEmpty)
+        #expect(Folders.isWithin("2026/12", "2026") && Folders.isWithin("2026", "2026") && Folders.isWithin("a", ""))
+        #expect(!Folders.isWithin("20261", "2026"))
+        #expect(Folders.browsed("/") == "" && Folders.browsed("Family") == "Family")
     }
 }
 

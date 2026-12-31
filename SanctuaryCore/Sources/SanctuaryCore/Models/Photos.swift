@@ -338,10 +338,12 @@ public struct BackedUpItem: Identifiable, Equatable, Sendable {
     public var isOnlyVideo: Bool { files.allSatisfy(\.isVideo) }
     /// Whether Photos can take it.
     public var isMedia: Bool { originals.allSatisfy(\.isMedia) }
-    /// The folder the user put it in, when that is not the one of its month.
-    public var ownFolder: String? {
-        let dated = month.map { $0.replacingOccurrences(of: "-", with: "/") } ?? "Undated"
-        return files.first?.folder.flatMap { $0 == dated ? nil : $0 }
+    /// The folder it is in, as the Library browses them: empty at the top.
+    public var folderPath: String {
+        guard let folder = files.first?.folder else {
+            return month.map { $0.replacingOccurrences(of: "-", with: "/") } ?? "Undated"
+        }
+        return Folders.browsed(folder)
     }
     /// Such as "2026-12", where the photo was taken. Nil when that is not known.
     public var month: String? { files.first?.takenMonth }

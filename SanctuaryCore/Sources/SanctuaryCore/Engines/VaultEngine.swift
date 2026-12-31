@@ -132,6 +132,7 @@ public struct Vault: Sendable {
         file.name = Self.safeName(details.name)
         file.contentType = details.contentType
         file.takenAt = details.takenAt.flatMap(Self.date)
+        file.takenAtText = details.takenAt
         // The text starts with the date where the photo was taken.
         file.takenMonth = details.takenAt.map { String($0.prefix(7)) }
         file.folder = details.folder
@@ -150,6 +151,32 @@ public struct Vault: Sendable {
     public func folderPath(_ info: Data, key: String?) throws -> String {
         guard let holder = holder(of: key) else { throw SanctuaryError.decryptionFailed }
         return try JSONDecoder().decode(FolderDetails.self, from: decrypt(info, holder)).path
+    }
+
+    /// A stored folder's path, encrypted. Only for an account that encrypts.
+    public func sealFolder(_ path: String) throws -> SealedRecord {
+        guard let identity else { throw SanctuaryError.encryptionNotSetUp }
+        return SealedRecord(
+            content: try encrypt(JSONEncoder().encode(FolderDetails(path: path)), identity),
+            key: try identity.recipient(crypto).text)
+    }
+
+    /// A stored file's details under another name or folder, encrypted anew. Only for an account that encrypts.
+    /// - Parameter folder: Empty for the top.
+    public func sealDetails(of file: RemoteFile, name: String, folder: String) throws -> SealedRecord {
+        guard let identity else { throw SanctuaryError.encryptionNotSetUp }
+        guard !file.isUnreadable else { throw SanctuaryError.fileUnreadable }
+        let style = Date.ISO8601FormatStyle(timeZoneSeparator: .colon, timeZone: timeZone)
+            .year().month().day().time(includingFractionalSeconds: false).timeZone(separator: .colon)
+        let dated = file.takenMonth.map { $0.replacingOccurrences(of: "-", with: "/") } ?? "Undated"
+        let details = FileDetails(
+            name: name, contentType: file.contentType, takenAt: file.takenAtText ?? file.takenAt?.formatted(style),
+            // Nil leaves it filed by its date.
+            folder: folder == dated ? nil : folder.isEmpty ? Folders.top : folder,
+            sha256: (file.original?.sha256 ?? file.sha256).hex,
+            sizeBytes: file.original?.sizeBytes ?? file.sizeBytes, editOf: file.editOf)
+        return SealedRecord(
+            content: try encrypt(JSONEncoder().encode(details), identity), key: try identity.recipient(crypto).text)
     }
 
     /// Encrypts a file for sending. The same content always gives the same bytes, so an interrupted upload can be

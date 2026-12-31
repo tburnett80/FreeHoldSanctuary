@@ -37,6 +37,12 @@ public func errorText(for error: any Error) -> String? {
             + "< > : \" \\ | ? or *."
     case .folderUnavailable:
         "The server cannot use that folder, because a file has its name or it leads somewhere else. Choose another."
+    case .folderNameTaken:
+        "A folder with that name is already there."
+    case .folderIntoItself:
+        "A folder cannot go into itself."
+    case .fileUnreadable:
+        "A file cannot be opened with your key, so it cannot be renamed or moved."
     case .uploadDamaged:
         "The server did not receive the file correctly. Nothing was lost. Try again."
     case .uploadInProgress:

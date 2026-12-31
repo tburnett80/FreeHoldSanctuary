@@ -34,30 +34,19 @@ public struct FileChanges: Equatable, Sendable {
     }
 }
 
-public struct ItemCount: Codable, Equatable, Sendable {
-    public var all: Int
-    /// Of them, those that are only video.
-    public var videos: Int
-
-    public init(all: Int = 0, videos: Int = 0) {
-        self.all = all
-        self.videos = videos
-    }
-}
-
 /// What a month holds, known without opening it.
 public struct MonthSummary: Codable, Equatable, Sendable {
-    public var items: ItemCount
-    /// Of the items the user put in a folder of their own, by folder.
-    public var folders: [String: ItemCount]
+    public var items: Int
+    /// The folders its items are in, empty for the top.
+    public var paths: Set<String>
     /// Files that are not deleted.
     public var files: Int
     /// Another number each time the month changes.
     public var revision: Int
 
-    public init(items: ItemCount, folders: [String: ItemCount] = [:], files: Int, revision: Int = 0) {
+    public init(items: Int, paths: Set<String> = [], files: Int, revision: Int = 0) {
         self.items = items
-        self.folders = folders
+        self.paths = paths
         self.files = files
         self.revision = revision
     }

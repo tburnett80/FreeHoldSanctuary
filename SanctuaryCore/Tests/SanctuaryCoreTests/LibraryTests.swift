@@ -29,6 +29,32 @@ private func file(
         server.stored.value = files.map { ($0, Data()) }
     }
 
+    @Test func updateFolders_AreKeptForWhenTheServerIsOutOfReach() async throws {
+        holds([file("a")])
+        server.folderList.value = ["/", "Empty", "2026/12"]
+        let library = engine()
+        #expect(await library.savedFolders().isEmpty)
+        try await library.update()
+
+        #expect(try await library.updateFolders() == ["2026/12", "Empty"])
+        #expect(await engine().savedFolders() == ["2026/12", "Empty"])
+
+        // A server from before folders.
+        server.folderList.value = nil
+        #expect(try await library.updateFolders().isEmpty)
+    }
+
+    @Test func updateFolders_Encrypting_ReadsTheStoredNamesItCan() async throws {
+        let files = DiskLocalFileAccessor(root: folder)
+        let library = DefaultLibraryEngine(
+            accessTokens: FakeTokens(), accounts: accounts, remoteFiles: server, store: TestLibrary.store(folder),
+            vaults: FixedVaults(files: files), now: { Sample.now })
+        server.storedFolderList.value = [StoredFolder(id: UUID(), key: "age1other", info: Data("x".utf8))]
+        try await library.update()
+
+        #expect(try await library.updateFolders().isEmpty)
+    }
+
     private func names(_ engine: DefaultLibraryEngine, _ month: String) async throws -> [String] {
         try await engine.files(inMonth: month).map(\.name).sorted()
     }
@@ -45,9 +71,9 @@ private func file(
         let index = try await library.update()
 
         #expect(index.isComplete && index.asOf == Sample.now && index.files == 4)
-        #expect(index.months["2026-12"]?.items == ItemCount(all: 1, videos: 0))
-        #expect(index.months["2026-11"]?.folders == ["Family": ItemCount(all: 1, videos: 1)])
-        #expect(index.months[""]?.items.all == 1)
+        #expect(index.months["2026-12"]?.items == 1)
+        #expect(index.months["2026-11"]?.paths == ["Family"])
+        #expect(index.months[""]?.items == 1)
         #expect(await engine().saved() == index)
         #expect(try await names(library, "2026-12") == ["moving", "still"])
         let short = try await library.shortFiles()
@@ -67,7 +93,7 @@ private func file(
 
         #expect(server.log.asked.last?.after == before.after)
         #expect(Set(after.months.keys) == ["2026-12", "2026-10"])
-        #expect(after.months["2026-12"]?.items.all == 2 && after.months["2026-10"]?.items.all == 0)
+        #expect(after.months["2026-12"]?.items == 2 && after.months["2026-10"]?.items == 0)
         #expect(after.months["2026-12"]!.revision != before.months["2026-12"]!.revision)
         #expect(try await names(engine(), "2026-12") == ["b", "d"])
         // Deleted files are kept, so that they are not sent again.
@@ -292,15 +318,5 @@ private func file(
     ])
     func changes_Refused_SaysWhy(status: Int, body: String, expected: SanctuaryError) async {
         await #expect(throws: expected) { try await changes(list: nil) { _ in (status, body) } }
-    }
-
-    @Test func folding_SavedOnTheDevice_ComesBack() {
-        let suite = UUID().uuidString
-        let folding = UserDefaultsLibraryFoldingAccessor(suite: suite)
-        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
-
-        #expect(folding.load() == nil)
-        folding.save(["2026-12"])
-        #expect(folding.load() == ["2026-12"])
     }
 }

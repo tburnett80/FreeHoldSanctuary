@@ -16,6 +16,10 @@ public final class SyncModel {
     public private(set) var result: SyncResult?
     public private(set) var deleted: [DeletedRecord] = []
     public private(set) var message: String?
+    /// What the server has, for looking through. Nil until it has been read.
+    public private(set) var entries: [ListedRecord]?
+    /// Why it could not be read.
+    public private(set) var entriesProblem: String?
 
     private let manager: any SyncManager
     private let onSignInExpired: @MainActor () -> Void
@@ -91,6 +95,20 @@ public final class SyncModel {
             if self.isOn {
                 self.result = try await self.manager.sync(allowingManyDeletes: false)
             }
+        }
+    }
+
+    /// Reads what the server has, whether or not sync is on.
+    public func loadEntries() async {
+        entriesProblem = nil
+        do {
+            entries = try await manager.entries()
+        } catch SanctuaryError.signInExpired {
+            onSignInExpired()
+        } catch where isAboutTheAccount(error) {
+            onAccountChanged()
+        } catch {
+            entriesProblem = errorText(for: error)
         }
     }
 

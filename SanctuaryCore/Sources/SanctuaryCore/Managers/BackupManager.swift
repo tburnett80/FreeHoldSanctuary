@@ -77,7 +77,8 @@ public struct DefaultBackupManager: BackupManager {
             let named = stored.compactMap { folder in
                 folder.info.flatMap { try? vault.folderPath($0, key: folder.key) }
             }
-            return Set(live.compactMap(\.folder) + named).sorted()
+            // A folder that holds only folders is one too.
+            return Set((live.compactMap(\.folder) + named).flatMap { Folders.trail(to: $0) }).sorted()
         }
         let access = try await accessTokens.access()
         // These include the stored ones.

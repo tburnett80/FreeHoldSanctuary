@@ -32,6 +32,15 @@ public struct HTTPRemoteFileAccessor: RemoteFileAccessor {
         let folders: [StoredFolder]
     }
 
+    /// What is nil is left out of the request.
+    private struct ChangeRequest: Encodable {
+        var path: String?
+        var name: String?
+        var folder: String?
+        var key: String?
+        var info: Data?
+    }
+
     private struct PageBody: Decodable {
         let files: [FileBody]
         let next: UUID?
@@ -189,6 +198,33 @@ public struct HTTPRemoteFileAccessor: RemoteFileAccessor {
         }
     }
 
+    public func saveFolder(
+        id: UUID, path: String?, sealed: SealedRecord?, on server: URL, accessToken: String
+    ) async throws {
+        let address = server.appending(path: "api/v1/folders/\(id.uuidString.lowercased())")
+        let body = ChangeRequest(path: path, key: sealed?.key, info: sealed?.content)
+        try await put(body, to: address, accessToken, accepting: 204)
+    }
+
+    public func setDetails(
+        of id: UUID, name: String?, folder: String?, sealed: SealedRecord?, on server: URL, accessToken: String
+    ) async throws {
+        let address = Self.address(of: id, on: server).appending(path: "details")
+        let body = ChangeRequest(name: name, folder: folder, key: sealed?.key, info: sealed?.content)
+        try await put(body, to: address, accessToken, accepting: 200)
+    }
+
+    private func put(_ body: ChangeRequest, to address: URL, _ accessToken: String, accepting: Int) async throws {
+        var request = Self.request(address, accessToken)
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(body)
+        let (data, status) = try await http.data(for: request)
+        guard status == accepting else {
+            throw Self.error(status, data)
+        }
+    }
+
     public func deleteFolder(id: UUID, on server: URL, accessToken: String) async throws {
         var request = Self.request(server.appending(path: "api/v1/folders/\(id.uuidString.lowercased())"), accessToken)
         request.httpMethod = "DELETE"
@@ -339,6 +375,7 @@ public struct HTTPRemoteFileAccessor: RemoteFileAccessor {
             takenMonth: body.takenAt.map { String($0.prefix(7)) }, groupID: body.groupId,
             eraseAt: body.eraseAt.flatMap(ServerDate.parse), hasThumbnail: body.hasThumbnail, folder: body.folder, contentTag: body.contentTag.flatMap { Data(hex: $0) })
         file.key = body.key
+        file.takenAtText = body.takenAt
         file.info = body.info
         file.editOf = body.editOf
         file.deletedAt = body.deletedAt.flatMap(ServerDate.parse)

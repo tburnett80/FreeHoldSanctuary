@@ -12,6 +12,8 @@ public protocol SyncManager: Sendable {
     func sync(allowingManyDeletes: Bool) async throws -> SyncResult
     /// Deleted records that can still be brought back, the last deleted first.
     func deleted() async throws -> [DeletedRecord]
+    /// Every contact or event on the server, by name, to look through. Changes nothing, here or there.
+    func entries() async throws -> [ListedRecord]
     /// Brings one back to the server. The next sync brings it to the device.
     func restore(_ record: DeletedRecord) async throws
 }
@@ -326,6 +328,19 @@ public struct DefaultSyncManager: SyncManager {
         }
         try states.save(state, kind)
         return result
+    }
+
+    public func entries() async throws -> [ListedRecord] {
+        try await requireConnection()
+        let vault = try vaults.current()
+        return try await changes().records.compactMap { record -> ListedRecord? in
+            // One whose content the server has lost has nothing to show.
+            guard record.deletedAt == nil, !record.content.isEmpty else { return nil }
+            let summary = (try? vault.openRecord(record, kind)).map(engine.summary)
+                ?? RecordSummary(title: "Cannot be opened", detail: "")
+            return ListedRecord(id: record.id, summary: summary)
+        }
+        .sorted { $0.summary.title.localizedCompare($1.summary.title) == .orderedAscending }
     }
 
     public func deleted() async throws -> [DeletedRecord] {

@@ -18,6 +18,10 @@ public enum SanctuaryError: Error, Equatable, Sendable {
     case invalidFolder
     /// Something on the server is in the way of the chosen folder.
     case folderUnavailable
+    case folderNameTaken
+    case folderIntoItself
+    /// The file's details cannot be read with the key on this device, so they cannot be changed.
+    case fileUnreadable
     /// The content changed on the way to the server, or while it was being read.
     case uploadDamaged
     /// An earlier try to send this file is still being received.

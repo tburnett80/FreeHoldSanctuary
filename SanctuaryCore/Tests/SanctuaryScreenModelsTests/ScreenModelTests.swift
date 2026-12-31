@@ -481,7 +481,7 @@ private final class OnlyAccess: PhotoLibraryAccessor {
         await model.uploadPicked(libraryID: "p")
         await model.sendPicked(as: "", to: folder)
         #expect(backup.sentFolders == ["/"] && backup.sentNames == ["a.txt"])
-        #expect(model.message == "a.txt is backed up, at the top of the Library.")
+        #expect(model.message == "a.txt is backed up, in My files.")
         await model.sendPicked(as: "", to: folder)
         #expect(backup.uploaded.count == 1)
     }
