@@ -266,6 +266,8 @@ public struct Vault: Sendable {
 
     /// The content of a record, when it was made with this account's key.
     public func openRecord(_ record: SyncRecord, _ kind: SyncKind) throws -> Data {
+        // The server has lost it, or erased it. Either way there is nothing to use.
+        if record.content.isEmpty { throw SanctuaryError.recordUnavailable }
         guard identity != nil else {
             // Damaged on the way from the server: nothing of it is used, and it is asked for again.
             if let expected = record.contentSha256, hash(record.content).hex != expected {

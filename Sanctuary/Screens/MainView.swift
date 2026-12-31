@@ -57,7 +57,7 @@ struct MainView: View {
 
     private var tabs: some View {
         TabView {
-            BackupView(model: backup, isEncrypted: encryption.isEncrypted)
+            BackupView(model: backup, isEncrypted: encryption.isEncrypted, change: encryption.change)
                 .tabItem { Label("Backup", systemImage: "arrow.up.circle") }
             LibraryView(model: library, transfers: transfers)
                 .tabItem { Label("Library", systemImage: "photo.on.rectangle") }

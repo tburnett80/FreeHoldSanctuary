@@ -451,7 +451,7 @@ struct LibraryView: View {
     @ViewBuilder private var empty: some View {
         if model.shown.isEmpty {
             if model.isLoading {
-                ProgressView()
+                ProgressView("Loading your library…")
             } else if model.hasItems {
                 ContentUnavailableView("Nothing matches", systemImage: "line.3.horizontal.decrease.circle")
             } else if model.isCurrent {
@@ -462,7 +462,8 @@ struct LibraryView: View {
                 ContentUnavailableView(
                     "The Library could not be loaded", systemImage: "exclamationmark.icloud",
                     description: Text(
-                        "Once it has loaded, it can be looked through without the server. Pull down to try again."))
+                        (model.problem.map { $0 + " " } ?? "")
+                            + "Once it has loaded, it can be looked through without the server. Pull down to try again."))
             }
         }
     }
@@ -476,7 +477,10 @@ struct LibraryView: View {
                 } else {
                     Image(systemName: "exclamationmark.icloud")
                 }
-                Text("As of \(asOf.formatted(date: .abbreviated, time: .shortened))")
+                let date = asOf.formatted(date: .abbreviated, time: .shortened)
+                Text(
+                    (model.isLoading ? "Updating." : model.problem ?? "Cannot reach the server.")
+                        + " Showing the list as of \(date).")
             }
             .font(.subheadline)
             .frame(maxWidth: .infinity)

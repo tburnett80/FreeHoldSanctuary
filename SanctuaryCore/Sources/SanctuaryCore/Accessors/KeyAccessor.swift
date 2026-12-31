@@ -17,6 +17,9 @@ public protocol KeyAccessor: Sendable {
     func identity(for publicKey: String) throws -> String?
     func save(identity: String, for publicKey: String) throws
     func removeIdentity(for publicKey: String) throws
+    /// The public key a user of a server last had their account encrypted for. Kept when they sign out.
+    func userKey(for server: URL, user: String) throws -> String?
+    func saveUserKey(_ publicKey: String, for server: URL, user: String) throws
     /// The public key being replaced on a server, while part of the account is still locked to it.
     func previousKey(for server: URL) throws -> String?
     func savePreviousKey(_ publicKey: String?, for server: URL) throws

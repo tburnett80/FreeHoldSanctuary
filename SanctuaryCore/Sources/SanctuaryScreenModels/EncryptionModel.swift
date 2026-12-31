@@ -12,8 +12,6 @@ public final class EncryptionModel {
     public private(set) var newKey: NewKey?
     public private(set) var isWorking = false
     public private(set) var message: String?
-    /// An admin has not let this account in, so there is nothing to do but wait or sign out.
-    public private(set) var isRefused = false
     /// What the user pastes: a key, or a backup of one.
     public var typedKey = "" {
         didSet {
@@ -44,6 +42,18 @@ public final class EncryptionModel {
     /// Counts the swaps the user cancelled, to tell apart what failed because of it.
     private var cancellations = 0
 
+    /// What keeps the app from being used, while it is not known how encryption stands.
+    public enum Hold: Equatable, Sendable {
+        case waitingForApproval, declined, removed, unreachable, serverOutOfDate, keyMissingOnServer
+        /// Anything else, in words.
+        case problem(String)
+    }
+
+    /// Whether an undecided account can take up a key this user had before.
+    public private(set) var hasKeptKey = false
+    /// Why the app cannot be used, going by the last answer. Nil while nothing has answered yet.
+    public private(set) var hold: Hold?
+
     /// Whether the server has confirmed how the account stands. Nothing is sent until it has.
     public private(set) var isChecked = false
     /// Why the last check did not get through.
@@ -53,15 +63,17 @@ public final class EncryptionModel {
     private let encryption: any EncryptionManager
     private let changes: any KeyChangeManager
     private let pause: Duration
+    private let recheck: Duration
     private let onSignInExpired: @MainActor () -> Void
 
     public init(
         encryption: any EncryptionManager, changes: any KeyChangeManager, pause: Duration = .seconds(3),
-        onSignInExpired: @escaping @MainActor () -> Void
+        recheck: Duration = .seconds(10), onSignInExpired: @escaping @MainActor () -> Void
     ) {
         self.encryption = encryption
         self.changes = changes
         self.pause = pause
+        self.recheck = recheck
         self.onSignInExpired = onSignInExpired
         // Someone who is set up gets the app at once. The server is asked meanwhile.
         switch encryption.remembered() {
@@ -178,15 +190,43 @@ public final class EncryptionModel {
         await work {
             do {
                 self.status = try await self.encryption.status()
+                let kept = self.status == .undecided ? try self.encryption.keptKey() : nil
+                self.hasKeptKey = kept != nil
                 self.isChecked = true
+                self.hold = nil
             } catch {
                 self.failure = error as? SanctuaryError
                 // Out of reach is nothing to report to someone who is set up.
                 if wasReady, self.failure == .unreachable { return }
-                // An account that is no longer let in gets the screen that says so.
-                if [.accountPending, .accountDeclined, .accountRemoved].contains(self.failure) { self.status = nil }
+                if self.failure == .signInExpired { throw error }
+                // An account that is no longer let in, or whose key the server has lost, gets the screen that says so.
+                if isAboutTheAccount(error) { self.status = nil }
+                // Said on that screen. With the app in use, a passing problem is not said at all.
+                if self.status == nil { self.hold = Self.hold(for: error) }
                 throw error
             }
+        }
+    }
+
+    private static func hold(for error: any Error) -> Hold {
+        switch error as? SanctuaryError {
+        case .accountPending: .waitingForApproval
+        case .accountDeclined: .declined
+        case .accountRemoved: .removed
+        case .unreachable: .unreachable
+        case .serverOutOfDate: .serverOutOfDate
+        case .encryptionKeyMissingOnServer: .keyMissingOnServer
+        default: .problem(passingText(for: error) ?? "Something went wrong.")
+        }
+    }
+
+    /// Asks again and again while something keeps the app from being used, so that it carries on by itself once that
+    /// is put right. Returns when it is, or when the screen that asked for it stops.
+    public func waitUntilLetIn() async {
+        await load()
+        while status == nil, !Task.isCancelled {
+            do { try await Task.sleep(for: recheck) } catch { return }
+            await load()
         }
     }
 
@@ -224,6 +264,22 @@ public final class EncryptionModel {
         await follow()
     }
 
+    /// What a change to encryption is called on screen.
+    public static func title(of state: KeyChangeProgress.State) -> String {
+        switch state {
+        case .converting, .signing: "Encrypting your backup"
+        case .replacing: "Replacing your key"
+        case .cancelling: "Going back to your old key"
+        case .on, .off: "Items that need your attention"
+        }
+    }
+
+    /// Whether a change is over and has left nothing to decide on.
+    public static func isFinished(_ change: KeyChange) -> Bool {
+        !change.progress.isUnderWay && change.progress.failed.isEmpty && change.unverified.isEmpty
+            && change.others == nil
+    }
+
     /// Does this device's part of an encryption change for as long as one is under way. It carries on when the
     /// screen that asked for it goes away.
     public func follow() async {
@@ -252,6 +308,7 @@ public final class EncryptionModel {
             } catch {
                 // The server turns down the rest of a swap that was cancelled meanwhile.
                 if cancelled != cancellations { continue }
+                if isAboutTheAccount(error) { return await load() }
                 changeMessage = errorText(for: error)
                 return
             }
@@ -282,6 +339,16 @@ public final class EncryptionModel {
         await follow()
     }
 
+    /// The user chose the key still on this device, for an account the server has no key for.
+    public func useKeptKey() async {
+        guard status == .undecided else { return }
+        await work {
+            guard let identity = try self.encryption.keptKey() else { return }
+            try await self.changes.encrypt(with: identity)
+            self.status = try await self.encryption.status()
+        }
+    }
+
     /// A new account that brings its own key, or a new device for an encrypted one.
     public func useTypedKey() async {
         guard canUseTypedKey else { return }
@@ -310,14 +377,12 @@ public final class EncryptionModel {
         guard !isWorking else { return }
         isWorking = true
         message = nil
-        isRefused = false
         defer { isWorking = false }
         do {
             try await action()
         } catch SanctuaryError.signInExpired {
             onSignInExpired()
         } catch {
-            isRefused = [.accountPending, .accountDeclined, .accountRemoved].contains(error as? SanctuaryError)
             message = errorText(for: error)
         }
     }

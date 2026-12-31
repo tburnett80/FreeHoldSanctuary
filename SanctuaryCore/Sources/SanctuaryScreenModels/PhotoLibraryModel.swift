@@ -66,6 +66,8 @@ public final class PhotoLibraryModel {
     public var removal: RemovalPlan?
     public var selection: Set<UUID> = []
     public var message: String?
+    /// Why the list could not be brought up to date, to be said on the screen rather than in an alert.
+    public private(set) var problem: String?
     /// The months opened, and the years closed.
     public private(set) var folding: Set<String>
     /// Whether the last load brought the list up to date. Until it has, the list shown is a saved one.
@@ -87,12 +89,15 @@ public final class PhotoLibraryModel {
     private let photos: any PhotoLibraryAccessor
     private let now: @Sendable () -> Date
     private let onSignInExpired: @MainActor () -> Void
+    private let onAccountChanged: @MainActor () -> Void
 
     public init(
         library: any LibraryManager, restores: any PhotoRestoreManager, backup: any PhotoBackupManager,
         device: any PhotoDeviceManager, photos: any PhotoLibraryAccessor, folding: any LibraryFoldingAccessor,
-        now: @escaping @Sendable () -> Date = { Date() }, onSignInExpired: @escaping @MainActor () -> Void
+        now: @escaping @Sendable () -> Date = { Date() },
+        onAccountChanged: @escaping @MainActor () -> Void = {}, onSignInExpired: @escaping @MainActor () -> Void
     ) {
+        self.onAccountChanged = onAccountChanged
         foldings = folding
         let kept = folding.load()
         hasFolding = kept != nil
@@ -152,6 +157,7 @@ public final class PhotoLibraryModel {
 
     public func load() async {
         isLoading = true
+        problem = nil
         defer { isLoading = false }
         do {
             // What was listed last is shown at once, as the server can take long to answer, or never does.
@@ -184,7 +190,7 @@ public final class PhotoLibraryModel {
             isCurrent = false
             reading = nil
             // The screen says so itself when the server is out of reach.
-            if error as? SanctuaryError != .unreachable { self.show(error) }
+            if error as? SanctuaryError != .unreachable { note(error) }
         }
     }
 
@@ -225,7 +231,7 @@ public final class PhotoLibraryModel {
             do {
                 loaded[month] = (revision, try await library.items(inMonth: month))
             } catch {
-                show(error)
+                note(error)
             }
             refilter()
         }
@@ -450,9 +456,22 @@ public final class PhotoLibraryModel {
         return parts.joined(separator: " ")
     }
 
+    /// Something nobody asked for failed, so no alert is put in the way.
+    private func note(_ error: any Error) {
+        if error as? SanctuaryError == .signInExpired {
+            onSignInExpired()
+        } else if isAboutTheAccount(error) {
+            onAccountChanged()
+        } else {
+            problem = passingText(for: error)
+        }
+    }
+
     private func show(_ error: any Error) {
         if error as? SanctuaryError == .signInExpired {
             onSignInExpired()
+        } else if isAboutTheAccount(error) {
+            onAccountChanged()
         } else if let text = errorText(for: error) {
             message = text
         }

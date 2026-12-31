@@ -6,6 +6,8 @@ import UIKit
 struct BackupView: View {
     @Bindable var model: PhotoBackupModel
     let isEncrypted: Bool
+    /// A change to encryption that the server has not finished.
+    let change: KeyChange?
 
     var body: some View {
         NavigationStack {
@@ -20,6 +22,7 @@ struct BackupView: View {
                             ? "Encrypted on this iPhone before it is sent. The number of files, their approximate sizes and when they were sent stay visible."
                             : "Encryption is off, so whoever runs the server can see what you back up.")
                 }
+                encryptionChange
                 if model.settings.isOn {
                     progress
                     categories
@@ -38,36 +41,59 @@ struct BackupView: View {
         if model.isHeldBack { return "Waiting for Wi-Fi. Wi-Fi only is on in Settings." }
         if model.isOffline { return "No connection. Uploading carries on when it returns." }
         if model.isUnreachable { return "Cannot reach the server. It is tried again by itself." }
+        if let problem = model.passingProblem { return "\(problem) It is tried again by itself." }
+        if let problem = model.problem { return problem }
         guard let seconds = model.status.retryingIn else { return nil }
         // Before anything is counted, what failed is reaching the server.
         let problem = model.status.total == 0 ? "Cannot reach the server yet." : "A temporary problem."
         return "\(problem) Trying again in \(seconds) seconds."
     }
 
-    private var isNotCounted: Bool {
-        model.status.total == 0 && (notice != nil || model.state == .waitingForWiFi)
+    @ViewBuilder private var encryptionChange: some View {
+        if let change, change.progress.isUnderWay {
+            Section {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(EncryptionModel.title(of: change.progress.state)).font(.headline)
+                    Text("\(change.progress.remaining) left to do")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                Text(
+                    change.progress.error != nil
+                        ? "The server's storage is full, so this has stopped. Ask whoever runs it to make room."
+                        : (change.progress.state == .replacing ? "Keep your old key until this is finished. " : "")
+                            + "Open FreeHold now and then so it can do its part. Details are in Settings.")
+            }
+        }
     }
 
     private var progress: some View {
         Section {
             VStack(alignment: .leading, spacing: 4) {
-                // Nothing has been counted when a run could not start, and "0 of 0" would say nothing.
-                if !isNotCounted {
+                if model.isRunning && !model.isDisconnected && (model.totals?.total ?? 0) == 0 {
                     // A large library takes a while to read, and until then there is nothing to count.
-                    Text(
-                        model.isRunning && model.status.total == 0
-                            ? "Checking your photos..."
-                            : "\(model.status.backedUp) of \(model.status.total) backed up"
-                    )
-                    .font(.headline)
+                    Text("Checking your photos...")
+                        .font(.headline)
+                } else if let totals = model.totals {
+                    Text("\(totals.backedUp) of \(totals.total) backed up")
+                        .font(.headline)
+                } else {
+                    Text("Not counted yet. The counts appear once FreeHold has reached the server.")
+                        .foregroundStyle(.secondary)
                 }
                 if let lastBackup = model.lastBackup {
                     Text("Last complete backup \(lastBackup.formatted(date: .abbreviated, time: .shortened))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                // Kept counts that are newer than that date need a date of their own.
+                if !model.isCounted, let totals = model.totals, totals.at > (model.lastBackup ?? .distantPast) {
+                    Text("Counts as of \(totals.at.formatted(date: .abbreviated, time: .shortened))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
-            if let name = model.status.sending {
+            if let name = model.status.sending, !model.isDisconnected {
                 VStack(alignment: .leading) {
                     Text(name).lineLimit(1)
                     ProgressView(value: model.status.fraction)
@@ -118,7 +144,7 @@ struct BackupView: View {
                         model.category = category
                     } label: {
                         VStack {
-                            Text("\(model.status.count(category))")
+                            Text(model.count(category).map { "\($0)" } ?? "–")
                                 .font(.title2.bold())
                                 .foregroundStyle(
                                     category == .failed && model.status.failed > 0 ? Color.red : Color.primary)
@@ -145,14 +171,22 @@ struct BackupView: View {
             if model.category == .failed && model.status.failed > 0 {
                 Button("Retry failed") { model.retryFailed() }
             }
-            if model.status.count(model.category) == 0 {
-                Text("Nothing here").foregroundStyle(.secondary)
+            if model.shown.isEmpty {
+                Text(emptyList).foregroundStyle(.secondary)
             }
             ForEach(model.shown) { entry in
                 EntryRow(entry: entry)
             }
         } header: {
             Text(title(of: model.category))
+        }
+    }
+
+    private var emptyList: String {
+        switch model.count(model.category) {
+        case nil: "Not counted yet"
+        case 0: "Nothing here"
+        default: "These are listed once FreeHold has reached the server."
         }
     }
 

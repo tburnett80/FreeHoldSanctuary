@@ -60,6 +60,14 @@ struct KeychainKeyAccessor: KeyAccessor {
         }
     }
 
+    func userKey(for server: URL, user: String) throws -> String? {
+        try text("user|\(server.absoluteString)|\(user)")
+    }
+
+    func saveUserKey(_ publicKey: String, for server: URL, user: String) throws {
+        try save(publicKey, "user|\(server.absoluteString)|\(user)")
+    }
+
     func previousKey(for server: URL) throws -> String? {
         try text("previous|\(server.absoluteString)")
     }

@@ -25,6 +25,8 @@ public protocol EncryptionManager: Sendable {
     func newKey() throws -> NewKey
     /// Takes the user's backup of the private key of an account that is already encrypted.
     func importKey(_ identity: String) async throws -> EncryptionStatus
+    /// The private key this user's account was last encrypted with, when it is still on this device.
+    func keptKey() throws -> String?
     /// The private key of the account, when it is here.
     func privateKey() throws -> String?
     /// The backup of a private key, locked to the password when one is given.
@@ -74,6 +76,7 @@ public struct DefaultEncryptionManager: EncryptionManager {
                 return .needsKey
             }
             try keys.save(.on(publicKey: publicKey), for: server)
+            try rememberUser(of: publicKey, on: server)
             return .on(publicKey: publicKey)
         case .none, .unsupported:
             // An account with nothing in it, as after the server was set up anew, can take the same key again.
@@ -122,7 +125,16 @@ public struct DefaultEncryptionManager: EncryptionManager {
         else { throw SanctuaryError.wrongKey }
         try keys.save(identity: identity.text, for: publicKey)
         try keys.save(.on(publicKey: publicKey), for: server)
+        try rememberUser(of: publicKey, on: server)
         return .on(publicKey: publicKey)
+    }
+
+    public func keptKey() throws -> String? {
+        let server = try server()
+        guard let user = try accounts.load()?.tokens.identity,
+            let publicKey = try keys.userKey(for: server, user: user)
+        else { return nil }
+        return try identity(for: publicKey)?.text
     }
 
     public func privateKey() throws -> String? {
@@ -162,6 +174,12 @@ public struct DefaultEncryptionManager: EncryptionManager {
         case .off: .off
         case .on(let publicKey): try identity(for: publicKey) != nil ? .on(publicKey: publicKey) : .needsKey
         }
+    }
+
+    /// Noted while the server says the account is this key's, so that it is only ever offered to the same user.
+    private func rememberUser(of publicKey: String, on server: URL) throws {
+        guard let user = try accounts.load()?.tokens.identity else { return }
+        try keys.saveUserKey(publicKey, for: server, user: user)
     }
 
     private func server() throws -> URL {

@@ -14,6 +14,8 @@ public final class PhotoBackupModel {
 
     public private(set) var state: State
     public private(set) var status = BackupStatus()
+    /// Whether a run has counted the items since the app started. Until then the counts are the kept ones.
+    public private(set) var isCounted = false
     /// Which part of the list is shown.
     public var category = BackupCategory.failed {
         didSet { refilter() }
@@ -28,6 +30,10 @@ public final class PhotoBackupModel {
     public var message: String?
     /// The last run stopped because the server did not answer. It is tried again without being asked.
     public private(set) var isUnreachable = false
+    /// What stopped the last run, when it is something that passes. It is tried again without being asked.
+    public private(set) var passingProblem: String?
+    /// What stopped the last run, when it stays until someone does something about it.
+    public private(set) var problem: String?
     /// Nil until the device has said.
     public private(set) var connection: Connection?
 
@@ -40,6 +46,7 @@ public final class PhotoBackupModel {
     private let photos: any PhotoLibraryAccessor
     private let store: any BackupSettingsAccessor
     private let onSignInExpired: @MainActor () -> Void
+    private let onAccountChanged: @MainActor () -> Void
     private let now: @Sendable () -> Date
     private var run: Task<Void, Never>?
     private var generation = 0
@@ -50,9 +57,11 @@ public final class PhotoBackupModel {
         network: any NetworkAccessor, retryAfter: Duration = .seconds(60),
         now: @escaping @Sendable () -> Date = { Date() },
         confirm: @escaping @MainActor () async throws -> Void = {},
+        onAccountChanged: @escaping @MainActor () -> Void = {},
         onSignInExpired: @escaping @MainActor () -> Void
     ) {
         self.confirm = confirm
+        self.onAccountChanged = onAccountChanged
         self.network = network
         self.retryAfter = retryAfter
         self.backup = backup
@@ -67,7 +76,37 @@ public final class PhotoBackupModel {
     }
 
     private func refilter() {
-        shown = status.entries.filter { category.includes($0.state) }
+        shown = status.entries.filter { entry in
+            category.includes(isDisconnected && entry.state == .uploading ? .waiting : entry.state)
+        }
+    }
+
+    /// Whether nothing can be on its way just now.
+    public var isDisconnected: Bool {
+        isOffline || isHeldBack || isUnreachable || status.retryingIn != nil
+    }
+
+    /// What this run has counted, or what was last counted while none has. Nil when nothing ever was.
+    public var totals: BackupTotals? {
+        isCounted ? counted() : settings.lastTotals
+    }
+
+    private func counted() -> BackupTotals {
+        BackupTotals(
+            backedUp: status.backedUp, waiting: status.count(.waiting) + status.uploading, failed: status.failed,
+            at: now())
+    }
+
+    /// The number to show for a category. Nil when it is not known.
+    public func count(_ category: BackupCategory) -> Int? {
+        guard let totals else { return nil }
+        let sending = isDisconnected ? 0 : status.uploading
+        return switch category {
+        case .failed: totals.failed
+        case .waiting: totals.waiting - sending
+        case .uploading: sending
+        case .backedUp: totals.backedUp
+        }
     }
 
     /// True while the phone should stay awake.
@@ -89,6 +128,7 @@ public final class PhotoBackupModel {
     private func connectionChanged(to now: Connection) {
         let before = connection
         connection = now
+        refilter()
         let usable = settings.wifiOnly ? now == .unmetered : now != .none
         guard usable, before != nil, before != now, !pausedByUser else { return }
         switch state {
@@ -139,6 +179,13 @@ public final class PhotoBackupModel {
         change { $0.isOn = false }
     }
 
+    /// Ends the run for good, before the account it is for goes away.
+    public func stop() {
+        cancel()
+        pausedByUser = true
+        state = settings.isOn ? .paused : .off
+    }
+
     public func pause() {
         guard state == .running else { return }
         cancel()
@@ -177,6 +224,10 @@ public final class PhotoBackupModel {
         cancel()
         state = .running
         isUnreachable = false
+        passingProblem = nil
+        problem = nil
+        // What the last run had to say is out of date.
+        message = nil
         pausedByUser = false
         isLimited = photos.access() == .limited
         let current = generation
@@ -209,8 +260,14 @@ public final class PhotoBackupModel {
                         // Said on the screen, not as an alert, as it mends itself.
                         isUnreachable = true
                         retryLater()
+                    } else if isAboutTheAccount(error) {
+                        onAccountChanged()
+                    } else if isPassing(error) {
+                        passingProblem = passingText(for: error)
+                        retryLater()
                     } else {
-                        message = errorText(for: error)
+                        // On the screen too: nobody asked for a run that starts by itself.
+                        problem = errorText(for: error)
                     }
                 }
             } onCancel: {
@@ -223,7 +280,9 @@ public final class PhotoBackupModel {
     private func retryLater() {
         retrying = Task { [weak self, retryAfter] in
             try? await Task.sleep(for: retryAfter)
-            guard !Task.isCancelled, let self, state == .stopped, isUnreachable else { return }
+            guard !Task.isCancelled, let self, state == .stopped, isUnreachable || passingProblem != nil else {
+                return
+            }
             resume()
         }
     }
@@ -238,6 +297,9 @@ public final class PhotoBackupModel {
         if result == .upToDate && status.failed == 0 {
             lastBackup = now()
             settings.lastBackup = lastBackup
+            if isCounted, let lastBackup {
+                settings.lastTotals?.at = lastBackup
+            }
             store.save(settings)
         }
     }
@@ -248,10 +310,18 @@ public final class PhotoBackupModel {
         if case .progress(let done) = event, done < 1, abs(done - status.fraction) < 0.01, status.retryingIn == nil {
             return
         }
+        let wasDisconnected = isDisconnected
         status.apply(event)
         switch event {
-        case .planned, .changed: refilter()
-        case .progress, .waiting: break
+        case .planned, .changed:
+            isCounted = true
+            settings.lastTotals = counted()
+            store.save(settings)
+            refilter()
+        case .progress, .waiting:
+            if wasDisconnected != isDisconnected {
+                refilter()
+            }
         }
     }
 }

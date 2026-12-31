@@ -33,6 +33,16 @@ private final class FakeUsage: UsageManager, @unchecked Sendable {
         #expect(model.usage?.deletedRetentionDays == 90)
     }
 
+    @Test func load_AccountRefused_ShowsNoMessageAndAsksAgain() async {
+        var asked = 0
+        let model = UsageModel(manager: manager, onAccountChanged: { asked += 1 }, onSignInExpired: {})
+        manager.error = .accountDeclined
+
+        await model.load()
+
+        #expect(model.message == nil && asked == 1)
+    }
+
     @Test func failures_AreShownOrSignOut() async {
         var expired = false
         let model = UsageModel(manager: manager) { expired = true }

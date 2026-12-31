@@ -279,6 +279,7 @@ private final class FakeChangeServer: KeyChangeAccessor, AccountKeyAccessor {
 
     @Test func encrypt_EmptyAccount_LeavesNothingToSignLater() async throws {
         files.pages.value = Array(repeating: RemoteFilePage(files: [], next: nil), count: 8)
+        server.state.value = KeyChangeProgress(state: .on)
         try await manager.encrypt(with: old.text)
         #expect(server.calls.value == ["key"] && started == nil)
         #expect(keys.choices.value[Sample.server] == .on(publicKey: oldKey))
@@ -290,6 +291,16 @@ private final class FakeChangeServer: KeyChangeAccessor, AccountKeyAccessor {
         try await manager.consentToSigning()
         #expect(try await manager.advance()?.progress.state == .on)
         #expect(server.calls.value.contains("codes") && started == nil)
+    }
+
+    @Test func encrypt_OnlyContactsAndEventsToConvert_SignsThemWithoutAsking() async throws {
+        files.pages.value = Array(repeating: RemoteFilePage(files: [], next: nil), count: 8)
+        server.state.value = KeyChangeProgress(state: .converting)
+        try await manager.encrypt(with: old.text)
+        #expect(started == oldKey)
+
+        server.state.value = KeyChangeProgress(state: .signing)
+        #expect(try await manager.advance()?.progress.state == .on)
     }
 
     @Test func encrypt_AccountWithFiles_TagsThemAndSignsOnce() async throws {

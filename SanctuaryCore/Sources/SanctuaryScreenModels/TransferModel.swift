@@ -70,6 +70,7 @@ public final class TransferModel {
     private let backup: any BackupManager
     private let photos: any PhotoLibraryAccessor
     private let onSignInExpired: @MainActor () -> Void
+    private let onAccountChanged: @MainActor () -> Void
     private let pause: @Sendable () async -> Void
     /// Returns once it is known that sending is right.
     private let confirm: @MainActor () async throws -> Void
@@ -78,12 +79,14 @@ public final class TransferModel {
     public init(
         backup: any BackupManager, photos: any PhotoLibraryAccessor,
         confirm: @escaping @MainActor () async throws -> Void = {},
+        onAccountChanged: @escaping @MainActor () -> Void = {},
         onSignInExpired: @escaping @MainActor () -> Void,
         pause: @escaping @Sendable () async -> Void = { try? await Task.sleep(for: .seconds(3)) }
     ) {
         self.photos = photos
         self.pause = pause
         self.confirm = confirm
+        self.onAccountChanged = onAccountChanged
         self.backup = backup
         self.onSignInExpired = onSignInExpired
     }
@@ -325,6 +328,8 @@ public final class TransferModel {
     private func show(_ error: any Error) {
         if error as? SanctuaryError == .signInExpired {
             onSignInExpired()
+        } else if isAboutTheAccount(error) {
+            onAccountChanged()
         } else if let text = errorText(for: error) {
             message = text
         }

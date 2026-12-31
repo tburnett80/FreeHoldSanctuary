@@ -32,7 +32,7 @@ public struct DefaultRetryEngine: RetryEngine {
         return try await work()
     }
 
-    static func isTemporary(_ error: SanctuaryError) -> Bool {
+    public static func isTemporary(_ error: SanctuaryError) -> Bool {
         switch error {
         case .unreachable, .uploadDamaged, .downloadDamaged, .photoUnavailable: true
         case .uploadInProgress, .uploadOffsetMismatch: true

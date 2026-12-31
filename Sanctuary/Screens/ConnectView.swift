@@ -1,3 +1,4 @@
+import SanctuaryCore
 import SanctuaryScreenModels
 import SwiftUI
 
@@ -12,6 +13,20 @@ struct ConnectView: View {
                         step: 1, title: "Connect to your server",
                         why: "FreeHold keeps your backup on a server that you or someone you trust runs. "
                             + "Give its address and sign in.")
+                } else {
+                    Section {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Your sign-in has expired").font(.title3.bold())
+                            Text(
+                                "Sign in again with the same account to carry on. Nothing on this iPhone or on the "
+                                    + "server has been removed, and backup waits until you do."
+                            )
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 4)
+                        .accessibilityElement(children: .combine)
+                    }
                 }
                 Section {
                     TextField("freehold.example.com", text: $app.serverAddress)
@@ -31,7 +46,7 @@ struct ConnectView: View {
                 Section {
                     Button(action: signIn) {
                         HStack {
-                            Text("Sign in")
+                            Text(app.isWorking ? "Signing in…" : "Sign in")
                             Spacer()
                             if app.isWorking {
                                 ProgressView()
@@ -40,12 +55,12 @@ struct ConnectView: View {
                     }
                     .disabled(!app.canSignIn)
                 } footer: {
-                    if let message = app.message {
+                    if let message = app.message, !app.isSigningInAgain || message != errorText(for: SanctuaryError.signInExpired) {
                         Text(message).foregroundStyle(.red)
                     }
                 }
             }
-            .navigationTitle(app.isSigningInAgain ? "FreeHold" : "Setup")
+            .navigationTitle(app.isSigningInAgain ? "Sign in again" : "Setup")
         }
     }
 

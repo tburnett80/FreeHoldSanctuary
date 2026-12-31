@@ -19,7 +19,7 @@ import Testing
             accessTokens: DefaultAccessTokenEngine(
                 accounts: accounts, providers: providers, addresses: addresses, now: { Sample.now }),
             keys: keys, syncStates: states, setup: FakeSetup(),
-            library: TestLibrary.store())
+            library: TestLibrary.store(), backupSettings: MemoryBackupSettings())
         _ = try await manager.signIn(to: address)
     }
 

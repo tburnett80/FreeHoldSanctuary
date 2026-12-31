@@ -26,14 +26,16 @@ public struct DefaultAccountManager: AccountManager {
     private let syncStates: any SyncStateAccessor
     private let setup: any SetupAccessor
     private let library: any LibraryStoreAccessor
+    private let backupSettings: any BackupSettingsAccessor
 
     public init(
         accounts: any AccountAccessor, servers: any ServerConnectionAccessor,
         providers: any IdentityProviderAccessor, page: any SignInPageAccessor, addresses: any ServerAddressEngine,
         authorization: any AuthorizationEngine, accessTokens: any AccessTokenEngine,
         keys: any KeyAccessor, syncStates: any SyncStateAccessor, setup: any SetupAccessor,
-        library: any LibraryStoreAccessor
+        library: any LibraryStoreAccessor, backupSettings: any BackupSettingsAccessor
     ) {
+        self.backupSettings = backupSettings
         self.library = library
         self.setup = setup
         self.syncStates = syncStates
@@ -88,6 +90,7 @@ public struct DefaultAccountManager: AccountManager {
         {
             try syncStates.removeAll()
             library.remove()
+            forgetBackupTotals()
             try keys.forget(connection.server)
             // Not when the same user signs in again after a sign-in ran out.
             setup.setPending(true)
@@ -104,6 +107,7 @@ public struct DefaultAccountManager: AccountManager {
         // What was synced belongs to this account. Without this the next one would be told of deletes.
         try? syncStates.removeAll()
         library.remove()
+        forgetBackupTotals()
         // The next person to sign in settles encryption anew. The private key stays for when this one returns.
         if let server = account?.connection.server {
             try keys.forget(server)
@@ -116,5 +120,13 @@ public struct DefaultAccountManager: AccountManager {
         {
             try? await providers.revoke(token: token, clientID: account.connection.clientID, at: provider)
         }
+    }
+
+    /// The counts and the time of the last backup are one account's. The choices about backup stay.
+    private func forgetBackupTotals() {
+        var settings = backupSettings.load()
+        settings.lastBackup = nil
+        settings.lastTotals = nil
+        backupSettings.save(settings)
     }
 }

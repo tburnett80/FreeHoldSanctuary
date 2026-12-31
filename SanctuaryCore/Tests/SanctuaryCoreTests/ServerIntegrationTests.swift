@@ -34,7 +34,7 @@ struct ServerIntegrationTests {
             page: KeycloakPage(), addresses: addresses,
             authorization: DefaultAuthorizationEngine(makeSha256: makeSha256), accessTokens: accessTokens,
             keys: FakeKeys(), syncStates: DiskSyncStateAccessor(folder: folder.url.appending(path: "sync")), setup: FakeSetup(),
-            library: TestLibrary.store())
+            library: TestLibrary.store(), backupSettings: MemoryBackupSettings())
         library = DefaultLibraryEngine(
             accessTokens: accessTokens, accounts: accounts, remoteFiles: HTTPRemoteFileAccessor(http: http),
             store: TestLibrary.store(), vaults: PlainVaults(files: local))

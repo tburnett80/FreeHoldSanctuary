@@ -84,7 +84,7 @@ final class AppSetup {
                 keys: keys,
                 syncStates: syncStates,
                 setup: UserDefaultsSetupAccessor(),
-                library: libraryStore))
+                library: libraryStore, backupSettings: UserDefaultsBackupSettingsAccessor()))
         let checksums = DefaultChecksumEngine(files: Self.localFiles, makeSha256: makeSha256)
         let remoteFiles = HTTPRemoteFileAccessor(http: HTTPClient(background: uploads))
         encryption = DefaultEncryptionManager(
@@ -131,14 +131,17 @@ final class AppSetup {
         device = DefaultPhotoDeviceManager(
             accessTokens: accessTokens, checksums: checksums, remoteFiles: remoteFiles, localFiles: Self.localFiles,
             photos: photos, cache: cache, thumbnails: thumbnails, rule: rule, vaults: vaults, library: libraryEngine)
+        app.willSignOut = { [weak self] in self?.backupModel?.stop() }
     }
 
     func makeUsageModel() -> UsageModel {
-        UsageModel(manager: usage) { [app] in app.signInExpired() }
+        UsageModel(manager: usage, onAccountChanged: accountChanged) { [app] in app.signInExpired() }
     }
 
     func makeSyncModel(_ kind: SyncKind) -> SyncModel {
-        SyncModel(kind: kind, manager: syncs[kind]!, confirm: confirmSending) { [app] in app.signInExpired() }
+        SyncModel(
+            kind: kind, manager: syncs[kind]!, confirm: confirmSending, onAccountChanged: accountChanged
+        ) { [app] in app.signInExpired() }
     }
 
     /// One for the app, so that everything that sends waits for the same check.
@@ -147,6 +150,12 @@ final class AppSetup {
         let model = EncryptionModel(encryption: encryption, changes: keyChanges) { [app] in app.signInExpired() }
         encryptionModel = model
         return model
+    }
+
+    /// Asks the server again how the account stands, so that the screen says what is true now.
+    private func accountChanged() {
+        let model = makeEncryptionModel()
+        Task { await model.load() }
     }
 
     private func confirmSending() async throws {
@@ -158,7 +167,7 @@ final class AppSetup {
         if let backupModel { return backupModel }
         let model = PhotoBackupModel(
             backup: photoBackup, photos: photos, settings: UserDefaultsBackupSettingsAccessor(),
-            network: PathNetworkAccessor(), confirm: confirmSending
+            network: PathNetworkAccessor(), confirm: confirmSending, onAccountChanged: accountChanged
         ) { [app] in app.signInExpired() }
         backupModel = model
         return model
@@ -203,11 +212,13 @@ final class AppSetup {
     func makeLibraryModel() -> PhotoLibraryModel {
         PhotoLibraryModel(
             library: library, restores: restores, backup: photoBackup, device: device, photos: photos,
-            folding: UserDefaultsLibraryFoldingAccessor()
+            folding: UserDefaultsLibraryFoldingAccessor(), onAccountChanged: accountChanged
         ) { [app] in app.signInExpired() }
     }
 
     func makeTransferModel() -> TransferModel {
-        TransferModel(backup: backup, photos: photos, confirm: confirmSending) { [app] in app.signInExpired() }
+        TransferModel(
+            backup: backup, photos: photos, confirm: confirmSending, onAccountChanged: accountChanged
+        ) { [app] in app.signInExpired() }
     }
 }
