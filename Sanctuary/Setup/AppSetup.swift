@@ -20,6 +20,7 @@ final class AppSetup {
     private let keyChanges: any KeyChangeManager
     private let syncs: [SyncKind: any SyncManager]
     private let library: any LibraryManager
+    private let folders: any FolderManager
     private let usage: any UsageManager
     private let uploads: BackgroundUploads
     private var backupModel: PhotoBackupModel?
@@ -95,6 +96,9 @@ final class AppSetup {
             accessTokens: accessTokens, accounts: accounts, remoteFiles: remoteFiles, store: libraryStore,
             vaults: vaults)
         library = DefaultLibraryManager(library: libraryEngine)
+        folders = DefaultFolderManager(
+            accessTokens: accessTokens, remoteFiles: remoteFiles, accounts: HTTPRemoteAccountAccessor(http: http),
+            vaults: vaults, library: libraryEngine)
         let cache = DiskChecksumCacheAccessor(
             file: URL.applicationSupportDirectory.appending(path: "backup/checksums"))
         let thumbnails = DiskThumbnailCacheAccessor(
@@ -212,7 +216,8 @@ final class AppSetup {
     func makeLibraryModel() -> PhotoLibraryModel {
         PhotoLibraryModel(
             library: library, restores: restores, backup: photoBackup, device: device, photos: photos,
-            folding: UserDefaultsLibraryFoldingAccessor(), onAccountChanged: accountChanged
+            folders: folders,
+            onAccountChanged: accountChanged
         ) { [app] in app.signInExpired() }
     }
 

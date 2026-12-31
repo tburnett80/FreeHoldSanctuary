@@ -2,48 +2,56 @@ import Foundation
 import Observation
 import SanctuaryCore
 
-/// What is on the server, by month, and restoring or removing from the device a selection of it.
+/// What is on the server, one folder at a time, and restoring or removing from the device a selection of it.
 @MainActor
 @Observable
 public final class PhotoLibraryModel {
-    public struct Month: Identifiable, Equatable, Sendable {
-        /// Such as "2026-12". Empty for items with no date.
-        public let id: String
-        /// As filtered. Empty while the month is closed, and until it has been read.
-        public let items: [BackedUpItem]
-        /// How many there are as filtered, known without opening it.
-        public let count: Int
+    /// What is being done to a folder, which takes a while when it holds much.
+    public enum FolderWork: Equatable, Sendable {
+        case creating, renaming, deleting
+        /// How many files are left to move. Nil until they have been counted.
+        case moving(left: Int?)
     }
 
-    public struct Year: Identifiable, Equatable, Sendable {
-        /// Such as "2026". Empty for items with no date.
-        public let id: String
-        public let months: [Month]
+    /// A folder about to be deleted, and what is to be said first.
+    public struct FolderDeletion: Equatable, Sendable {
+        public let folder: String
+        public let message: String
+    }
 
-        public var itemCount: Int { months.reduce(0) { $0 + $1.count } }
+    /// Files about to be renamed or moved to where their names are taken, while the user decides what to do.
+    public struct NameQuestion: Equatable, Sendable {
+        let changes: [Relocation]
+        let doing: FolderWork
+        public let message: String
     }
 
     public enum Filter: CaseIterable, Sendable {
         case all, photos, videos, notOnPhone
     }
 
-    /// The months as filtered, newest first. Worked out when something changes, not each time the screen is drawn.
-    public private(set) var shown: [Month] = []
-    public var years: [Year] {
-        Dictionary(grouping: shown) { String($0.id.prefix(4)) }
-            .map { Year(id: $0.key, months: $0.value) }
-            .sorted { $0.id > $1.id }
-    }
-    public var filter = Filter.all {
-        didSet { refilter() }
-    }
-    /// Whether there is anything, whatever the filter.
-    public var hasItems: Bool { index?.months.values.contains { $0.items.all > 0 } == true }
-    /// The folders of the user's own that hold something.
+    /// What is in the folder shown, as filtered, newest first. With "Not on phone" it is all of the Library that is not
+    /// on this device. Worked out when something changes, not each time the screen is drawn.
+    public private(set) var items: [BackedUpItem] = []
+    /// The folders directly in the one shown, as paths. None with "Not on phone".
     public private(set) var folders: [String] = []
-    /// Only what is in this folder is shown. Nil shows everything.
-    public var folder: String? {
-        didSet { refilter() }
+    /// The folder shown, such as "2026/12". Empty at the root and at the top of the Library.
+    public private(set) var folder = ""
+    /// Whether the Library itself is open, which holds the folders photo backup makes.
+    public private(set) var isAtLibraryTop = false
+    /// Whether what is shown is at the root, beside Contacts, Calendar and the Library.
+    public var isAtRoot: Bool { folder.isEmpty && !isAtLibraryTop }
+    public var isInLibrary: Bool { isAtLibraryTop || Folders.isBackup(folder) }
+    public private(set) var filter = Filter.all
+    /// Where something picked now would be sent.
+    public var uploadFolder: String { folder.isEmpty ? Folders.top : folder }
+    /// Whether there is anything at all, wherever it is.
+    public var hasItems: Bool { index?.months.values.contains { $0.items > 0 } == true }
+    /// Whether what belongs on the screen is still being read.
+    public var isOpening: Bool { shownMonths.contains { loaded[$0] == nil } }
+    /// Whether there is a folder to restore.
+    public var canRestoreFolder: Bool {
+        !folder.isEmpty && filter != .notOnPhone && !(items.isEmpty && folders.isEmpty)
     }
     /// How far the first reading of the whole list is, in files. Nil once it has been read.
     public private(set) var reading: (done: Int, of: Int)?
@@ -68,8 +76,6 @@ public final class PhotoLibraryModel {
     public var message: String?
     /// Why the list could not be brought up to date, to be said on the screen rather than in an alert.
     public private(set) var problem: String?
-    /// The months opened, and the years closed.
-    public private(set) var folding: Set<String>
     /// Whether the last load brought the list up to date. Until it has, the list shown is a saved one.
     public private(set) var isCurrent = false
     /// When the list shown was last up to date.
@@ -80,79 +86,70 @@ public final class PhotoLibraryModel {
     private var loaded: [String: (revision: Int, items: [BackedUpItem])] = [:]
     /// By month, what is not on the device, with no names.
     private var missing: [String: [BackedUpItem]] = [:]
-    private var hasFolding: Bool
-    private let foldings: any LibraryFoldingAccessor
+    /// The folders the server said it has, which includes the empty ones.
+    private var kept: [String] = []
+    public private(set) var folderWork: FolderWork?
+    public private(set) var nameQuestion: NameQuestion?
+    /// Whether tapping an item selects it, rather than opening it.
+    public var isSelecting = false {
+        didSet {
+            if !isSelecting { selection = [] }
+        }
+    }
+    private let folderChanges: any FolderManager
     private let library: any LibraryManager
     private let restores: any PhotoRestoreManager
     private let backup: any PhotoBackupManager
     private let device: any PhotoDeviceManager
     private let photos: any PhotoLibraryAccessor
-    private let now: @Sendable () -> Date
     private let onSignInExpired: @MainActor () -> Void
     private let onAccountChanged: @MainActor () -> Void
 
     public init(
         library: any LibraryManager, restores: any PhotoRestoreManager, backup: any PhotoBackupManager,
-        device: any PhotoDeviceManager, photos: any PhotoLibraryAccessor, folding: any LibraryFoldingAccessor,
-        now: @escaping @Sendable () -> Date = { Date() },
+        device: any PhotoDeviceManager, photos: any PhotoLibraryAccessor, folders: any FolderManager,
         onAccountChanged: @escaping @MainActor () -> Void = {}, onSignInExpired: @escaping @MainActor () -> Void
     ) {
         self.onAccountChanged = onAccountChanged
-        foldings = folding
-        let kept = folding.load()
-        hasFolding = kept != nil
-        self.folding = kept ?? []
         self.library = library
         self.restores = restores
         self.backup = backup
         self.device = device
         self.photos = photos
-        self.now = now
+        folderChanges = folders
         self.onSignInExpired = onSignInExpired
     }
 
     public var isRestoring: Bool { restored != nil }
-    public var isBusy: Bool { isRestoring || isRemoving }
-    private var selected: [BackedUpItem] {
+    public var isBusy: Bool { isRestoring || isRemoving || folderWork != nil }
+    public var selectedItems: [BackedUpItem] {
         loaded.values.flatMap(\.items).filter { selection.contains($0.id) }.sorted {
             ($0.takenAt ?? .distantPast) > ($1.takenAt ?? .distantPast)
         }
     }
 
-    public func isCollapsed(_ month: Month) -> Bool { !folding.contains(month.id) }
-    public func isCollapsed(_ year: Year) -> Bool { folding.contains(Self.key(year.id)) }
-
-    public func toggleCollapsed(_ month: Month) async {
-        await fold(month.id)
+    /// Opens a folder, or the root when it is empty.
+    public func open(_ folder: String) async {
+        // What is selected is acted on where it can be seen.
+        isSelecting = false
+        self.folder = folder
+        isAtLibraryTop = false
+        // The filters are the Library's.
+        if folder.isEmpty { filter = .all }
+        await readShown()
     }
 
-    public func toggleCollapsed(_ year: Year) async {
-        await fold(Self.key(year.id))
+    public func openLibrary() async {
+        isSelecting = false
+        folder = ""
+        isAtLibraryTop = true
+        await readShown()
     }
 
-    /// Opens a month, and the year it is in.
-    public func expand(_ month: Month) async {
-        folding.insert(month.id)
-        folding.remove(Self.key(String(month.id.prefix(4))))
-        foldings.save(folding)
-        await readOpenMonths()
-    }
-
-    private func fold(_ key: String) async {
-        folding.formSymmetricDifference([key])
-        foldings.save(folding)
-        await readOpenMonths()
-    }
-
-    /// Kept apart from the months, as items with no date have an empty month and year.
-    private static func key(_ year: String) -> String { "year " + year }
-
-    public func selectedCount(in year: Year) -> Int {
-        year.months.reduce(0) { $0 + selectedCount(in: $1) }
-    }
-
-    public func selectedCount(in month: Month) -> Int {
-        loaded[month.id]?.items.count { selection.contains($0.id) } ?? 0
+    public func show(_ filter: Filter) async {
+        if (filter == .notOnPhone) != (self.filter == .notOnPhone) { isSelecting = false }
+        self.filter = filter
+        await readShown()
     }
 
     public func load() async {
@@ -162,6 +159,7 @@ public final class PhotoLibraryModel {
         do {
             // What was listed last is shown at once, as the server can take long to answer, or never does.
             if index == nil, let saved = await library.saved() {
+                kept = await library.savedFolders()
                 await show(saved)
             }
             let (progress, send) = AsyncStream.makeStream(of: LibraryProgress.self)
@@ -181,6 +179,8 @@ public final class PhotoLibraryModel {
                 let updated = try await updating.value
                 isCurrent = true
                 reading = nil
+                // Only empty folders depend on it, so what was kept will do when it fails.
+                if let folders = try? await library.updateFolders() { kept = folders }
                 await show(updated)
             } onCancel: {
                 updating.cancel()
@@ -197,36 +197,29 @@ public final class PhotoLibraryModel {
     private func show(_ index: LibraryIndex) async {
         self.index = index
         asOf = index.asOf
-        folders = Set(index.months.values.flatMap(\.folders.keys)).sorted()
-        if let folder, !folders.contains(folder) {
-            self.folder = nil
-        }
-        openFirstMonth(index)
         loaded = loaded.filter { index.months[$0.key] != nil }
-        await readOpenMonths()
+        await readShown()
     }
 
-    /// The first time, this month is open, or the newest there is.
-    private func openFirstMonth(_ index: LibraryIndex) {
-        // Not until it is known what there is.
-        guard !hasFolding, index.isComplete || !index.months.isEmpty else { return }
-        let parts = Calendar(identifier: .gregorian).dateComponents([.year, .month], from: now())
-        let current = String(format: "%04d-%02d", parts.year ?? 0, parts.month ?? 0)
-        guard let month = index.months[current] != nil ? current : index.months.keys.max() else { return }
-        folding.insert(month)
-        foldings.save(folding)
-        hasFolding = true
+    /// The months with something that belongs on the screen.
+    private var shownMonths: Set<String> {
+        if filter == .notOnPhone {
+            return Set(missing.filter { !$0.value.isEmpty }.keys)
+        }
+        // The top of the Library has folders only.
+        if isAtLibraryTop { return [] }
+        return Set((index?.months ?? [:]).filter { $0.value.paths.contains(folder) }.keys)
     }
 
-    /// Reads what has been opened or has changed, and lets go of what has been closed.
-    private func readOpenMonths() async {
+    /// Reads what belongs on the screen or has changed, and lets go of the rest.
+    private func readShown() async {
         refilter()
         guard let index else { return }
-        let open = Set(index.months.keys.filter(isOpen))
-        device.show(months: open)
-        // A closed month with something selected is kept, so the selection can still be acted on.
-        loaded = loaded.filter { open.contains($0.key) || $0.value.items.contains { selection.contains($0.id) } }
-        for month in open.union(loaded.keys).sorted(by: >) {
+        let shown = shownMonths
+        device.show(months: shown)
+        // A month with something selected is kept, so the selection can still be acted on.
+        loaded = loaded.filter { shown.contains($0.key) || $0.value.items.contains { selection.contains($0.id) } }
+        for month in shown.union(loaded.keys).sorted(by: >) {
             guard let revision = index.months[month]?.revision, loaded[month]?.revision != revision else { continue }
             do {
                 loaded[month] = (revision, try await library.items(inMonth: month))
@@ -237,10 +230,6 @@ public final class PhotoLibraryModel {
         }
     }
 
-    private func isOpen(_ month: String) -> Bool {
-        folding.contains(month) && !folding.contains(Self.key(String(month.prefix(4))))
-    }
-
     private func lookAtDevice() async throws {
         let all = try await library.allItems()
         presence = try await device.presence(of: all)
@@ -248,29 +237,39 @@ public final class PhotoLibraryModel {
         missing = presence.isKnown
             ? Dictionary(grouping: all.filter { $0.isMedia && presence.onDevice[$0.id] == nil }) { $0.month ?? "" } : [:]
         selection.formIntersection(all.map(\.id))
-        refilter()
+        await readShown()
     }
 
     public func thumbnail(of item: BackedUpItem) async -> Data? {
         await device.thumbnail(of: item, onDeviceAs: presence.onDevice[item.id])
     }
 
-    public func toggle(_ month: Month) {
-        let ids = Set(month.items.map(\.id))
-        if ids.isSubset(of: selection) {
-            selection.subtract(ids)
-        } else {
-            selection.formUnion(ids)
-        }
+    /// Selects everything on the screen.
+    public func selectAll() {
+        isSelecting = true
+        selection.formUnion(items.map(\.id))
     }
 
     public func restoreSelection() async {
-        await restore(selected)
+        await restore(selectedItems)
     }
 
-    /// Restores what the month shows.
-    public func restore(_ month: Month) async {
-        await restore(month.items)
+    /// Restores what is in the folder shown and in the folders below it, of the kind the filter shows.
+    public func restoreFolder() async {
+        guard canRestoreFolder else { return }
+        let folder = folder
+        var found: [BackedUpItem] = []
+        do {
+            for month in (index?.months ?? [:]).keys.sorted(by: >)
+            where index?.months[month]?.paths.contains(where: { Folders.isWithin($0, folder) }) == true {
+                found += try await library.items(inMonth: month).filter {
+                    Folders.isWithin($0.folderPath, folder) && isShownKind($0)
+                }
+            }
+        } catch {
+            return show(error)
+        }
+        await restore(found)
     }
 
     public func restoreMissing() async {
@@ -308,7 +307,7 @@ public final class PhotoLibraryModel {
 
     /// Works out what of the selection can safely be removed from the device, for the user to agree to.
     public func planRemoval() async {
-        let items = selected
+        let items = selectedItems
         guard !items.isEmpty, !isBusy else { return }
         isRemoving = true
         defer { isRemoving = false }
@@ -375,7 +374,189 @@ public final class PhotoLibraryModel {
 
     /// Moves one item to Recently deleted. The caller asks the user first.
     public func delete(_ item: BackedUpItem) async {
-        await change { try await backup.remove(item) }
+        await change {
+            // As the web app does, a folder stays when its last file goes.
+            try await folderChanges.keep([item.folderPath])
+            try await backup.remove(item)
+        }
+    }
+
+    /// Renames one item. Where the name is taken, the user is asked first.
+    public func rename(_ item: BackedUpItem, to name: String) async {
+        if let problem = FileNames.problem(name) { return message = problem }
+        await relocate(FileNames.relocations(renaming: item, to: name), .renaming)
+    }
+
+    /// - Parameter target: The folder to move them into, empty for the top.
+    public func move(_ items: [BackedUpItem], into target: String) async {
+        let changes = items.flatMap { item in
+            item.files.compactMap { file -> Relocation? in
+                let from = file.folder.map(Folders.browsed) ?? item.folderPath
+                return from == target ? nil : Relocation(file: file, name: file.name, folder: target)
+            }
+        }
+        await relocate(changes, .moving(left: nil))
+    }
+
+    /// Where files can be moved: the root and every folder. Nil when it is not known.
+    public func allDestinations() async -> [String]? {
+        await destinations(for: nil)
+    }
+
+    public func keepBoth() async {
+        await answer(keepingBoth: true)
+    }
+
+    public func replace() async {
+        await answer(keepingBoth: false)
+    }
+
+    public func cancelNameQuestion() {
+        nameQuestion = nil
+    }
+
+    private func answer(keepingBoth: Bool) async {
+        guard let question = nameQuestion else { return }
+        nameQuestion = nil
+        await apply(question.changes, question.doing, keepingBoth: keepingBoth)
+    }
+
+    private func relocate(_ changes: [Relocation], _ doing: FolderWork) async {
+        guard !changes.isEmpty, !isBusy else { return }
+        do {
+            let taken = try await folderChanges.clashes(changes)
+            guard taken == 0 else {
+                return nameQuestion = NameQuestion(
+                    changes: changes, doing: doing,
+                    message: "\(taken) \(taken == 1 ? "name" : "names") already used there.")
+            }
+        } catch {
+            return show(error)
+        }
+        await apply(changes, doing, keepingBoth: true)
+    }
+
+    private func apply(_ changes: [Relocation], _ doing: FolderWork, keepingBoth: Bool) async {
+        await changeFolders(doing) {
+            let replaced = try await folderChanges.relocate(changes, keepingBoth: keepingBoth) { left in
+                Task { @MainActor [weak self] in self?.moved(left: left) }
+            }
+            // Only once the new ones are in their place.
+            for item in BackedUpItem.grouping(replaced) {
+                try await backup.remove(item)
+            }
+        }
+    }
+
+    /// Moves items to Recently deleted. The caller asks the user first.
+    public func delete(_ items: [BackedUpItem]) async {
+        await changeFolders(.deleting) {
+            try await folderChanges.keep(Set(items.map(\.folderPath)).sorted())
+            for item in items {
+                try await backup.remove(item)
+            }
+        }
+    }
+
+    /// Creates a folder in the one shown.
+    public func makeFolder(named name: String) async {
+        // New folders are made at the root or in a folder, not beside the years.
+        guard !isAtLibraryTop else { return }
+        if let problem = Folders.nameProblem(name) { return message = problem }
+        let path = Folders.join(folder, name)
+        guard !isFixed(path) else { return message = errorText(for: SanctuaryError.folderNameTaken) }
+        if let problem = Folders.pathProblem(path) { return message = problem }
+        await changeFolders(.creating) { try await folderChanges.create(path) }
+    }
+
+    public func renameFolder(_ path: String, to name: String) async {
+        guard name != Folders.lastPart(of: path) else { return }
+        if let problem = Folders.nameProblem(name) { return message = problem }
+        await moveFolder(path, toPath: Folders.join(Folders.parent(of: path), name))
+    }
+
+    /// - Parameter parent: The folder to move it into, empty for the top.
+    public func moveFolder(_ path: String, into parent: String) async {
+        guard parent != Folders.parent(of: path) else { return }
+        await moveFolder(path, toPath: Folders.join(parent, Folders.lastPart(of: path)))
+    }
+
+    /// Where a folder can be moved: the top, and every folder but itself and those in it. Nil when it is not known.
+    public func destinations(for path: String?) async -> [String]? {
+        do {
+            return [""] + (try await folderChanges.all()).filter { folder in
+                path.map { !Folders.isWithin(folder, $0) } ?? true
+            }
+        } catch {
+            show(error)
+            return nil
+        }
+    }
+
+    /// What to ask before deleting a folder. Nil when what is in it is not known.
+    public func deletion(of path: String) async -> FolderDeletion? {
+        do {
+            let count = try await folderChanges.files(under: path).count
+            guard count > 0 else { return FolderDeletion(folder: path, message: "It is empty.") }
+            let days = await folderChanges.retentionDays()
+            let until = days.map { "for \($0) days" } ?? "until the server erases them"
+            return FolderDeletion(
+                folder: path,
+                message: "It has \(count) \(count == 1 ? "file" : "files") in it. They go to Recently deleted, "
+                    + "where you can recover them \(until). Copies on this iPhone stay in Photos and are not "
+                    + "backed up again.")
+        } catch {
+            show(error)
+            return nil
+        }
+    }
+
+    /// Its files go to Recently deleted. The caller asks the user first.
+    public func deleteFolder(_ path: String) async {
+        await changeFolders(.deleting) {
+            try await folderChanges.keep([Folders.parent(of: path)])
+            // Item by item, as deleting one is, so that automatic backup does not send any of them again.
+            for item in BackedUpItem.grouping(try await folderChanges.files(under: path)) {
+                try await backup.remove(item)
+            }
+            try await folderChanges.forget(path)
+        }
+    }
+
+    /// Whether a folder at the root would have the name of one that is always there.
+    private func isFixed(_ path: String) -> Bool {
+        Folders.fixed.contains { Folders.sameName($0) == Folders.sameName(path) }
+    }
+
+    private func moveFolder(_ path: String, toPath target: String) async {
+        guard !isFixed(target) else { return message = errorText(for: SanctuaryError.folderNameTaken) }
+        if let problem = Folders.pathProblem(target) { return message = problem }
+        await changeFolders(.moving(left: nil)) {
+            try await folderChanges.move(path, to: target) { left in
+                Task { @MainActor [weak self] in self?.moved(left: left) }
+            }
+        }
+    }
+
+    private func moved(left: Int) {
+        // Reports can arrive out of order, or after the end.
+        if case .moving(let before) = folderWork, left < before ?? .max {
+            folderWork = .moving(left: left)
+        }
+    }
+
+    private func changeFolders(_ doing: FolderWork, _ work: () async throws -> Void) async {
+        guard !isBusy else { return }
+        isSelecting = false
+        folderWork = doing
+        do {
+            try await work()
+        } catch {
+            show(error)
+        }
+        folderWork = nil
+        // Also after an error, since part of it may be done.
+        await load()
     }
 
     public func loadDeleted() async {
@@ -415,32 +596,27 @@ public final class PhotoLibraryModel {
     }
 
     private func refilter() {
-        let months = index?.months ?? [:]
-        shown = months.keys.sorted(by: >).compactMap { id in
-            let count = count(inMonth: id, months[id]!)
-            guard count > 0 else { return nil }
-            let items = isOpen(id) ? (loaded[id]?.items ?? []).filter(matches) : []
-            return Month(id: id, items: items, count: count)
+        items = loaded.keys.sorted(by: >).flatMap { loaded[$0]?.items.filter(matches) ?? [] }
+        var shown = filter == .notOnPhone
+            ? [] : Folders.children(of: folder, among: (index?.months.values.flatMap(\.paths) ?? []) + kept)
+        if folder.isEmpty {
+            shown = shown.filter { Folders.isBackup($0) == isAtLibraryTop }
         }
+        folders = shown
     }
 
     private func matches(_ item: BackedUpItem) -> Bool {
-        if let folder, item.ownFolder != folder { return false }
-        return switch filter {
-        case .all: true
-        case .photos: !item.isOnlyVideo
-        case .videos: item.isOnlyVideo
-        case .notOnPhone: item.isMedia && presence.isKnown && presence.onDevice[item.id] == nil
+        if filter == .notOnPhone {
+            return item.isMedia && presence.isKnown && presence.onDevice[item.id] == nil
         }
+        return !isAtLibraryTop && item.folderPath == folder && isShownKind(item)
     }
 
-    private func count(inMonth id: String, _ summary: MonthSummary) -> Int {
-        let items = folder.map { summary.folders[$0] ?? ItemCount() } ?? summary.items
-        return switch filter {
-        case .all: items.all
-        case .photos: items.all - items.videos
-        case .videos: items.videos
-        case .notOnPhone: missing[id, default: []].count(where: matches)
+    private func isShownKind(_ item: BackedUpItem) -> Bool {
+        switch filter {
+        case .all, .notOnPhone: true
+        case .photos: !item.isOnlyVideo
+        case .videos: item.isOnlyVideo
         }
     }
 

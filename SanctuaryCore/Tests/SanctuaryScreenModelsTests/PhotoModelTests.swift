@@ -60,6 +60,50 @@ private final class FakeLibrary: PhotoLibraryAccessor {
     func remove(ids: [String]) async throws {}
 }
 
+private final class FakeFolders: FolderManager {
+    /// What was asked for, in order.
+    let asked = Box<[String]>([])
+    let paths = Box<[String]>([])
+    let inside = Box<[RemoteFile]>([])
+    let error = Box<SanctuaryError?>(nil)
+    let days = Box<Int?>(30)
+
+    private func ask(_ what: String) throws {
+        asked.value.append(what)
+        if let error = error.value { throw error }
+    }
+    func all() async throws -> [String] {
+        try ask("all")
+        return paths.value
+    }
+    func files(under folder: String) async throws -> [RemoteFile] {
+        try ask("files \(folder)")
+        return inside.value
+    }
+    func create(_ path: String) async throws { try ask("create \(path)") }
+    func keep(_ folders: [String]) async throws { try ask("keep \(folders.joined(separator: ","))") }
+    func move(_ from: String, to: String, left: @escaping @Sendable (Int) -> Void) async throws {
+        try ask("move \(from) > \(to)")
+        left(1)
+    }
+    func forget(_ folder: String) async throws { try ask("forget \(folder)") }
+    func retentionDays() async -> Int? { days.value }
+    let taken = Box(0)
+    let relocations = Box<[Relocation]>([])
+    let replaced = Box<[RemoteFile]>([])
+    func clashes(_ changes: [Relocation]) async throws -> Int {
+        try ask("clashes")
+        return taken.value
+    }
+    func relocate(
+        _ changes: [Relocation], keepingBoth: Bool, left: @escaping @Sendable (Int) -> Void
+    ) async throws -> [RemoteFile] {
+        try ask(keepingBoth ? "relocate keeping both" : "relocate replacing")
+        relocations.value = changes
+        return replaced.value
+    }
+}
+
 private final class FakeDevice: PhotoDeviceManager {
     let here = Box(DevicePresence())
     let plan = Box<Result<RemovalPlan, SanctuaryError>>(.success(RemovalPlan()))
@@ -91,13 +135,6 @@ private final class FakeConnection: NetworkAccessor {
     let stream = AsyncStream<Connection>.makeStream()
     func isExpensive() async -> Bool { false }
     func updates() -> AsyncStream<Connection> { stream.stream }
-}
-
-private final class FakeFolding: LibraryFoldingAccessor, @unchecked Sendable {
-    var kept: Set<String>?
-    init(_ kept: Set<String>? = nil) { self.kept = kept }
-    func load() -> Set<String>? { kept }
-    func save(_ folding: Set<String>) { kept = folding }
 }
 
 @MainActor
@@ -342,6 +379,15 @@ private final class FakeList: LibraryManager {
     private let revision = Box(0)
     /// Months read, in order.
     let read = Box<[String]>([])
+    /// The folders the server says it has, and those kept from the last time it said.
+    let serverFolders = Box<[String]>([])
+    let keptFolders = Box<[String]>([])
+    func savedFolders() async -> [String] { keptFolders.value }
+    func updateFolders() async throws -> [String] {
+        _ = try stored.value.get()
+        keptFolders.value = serverFolders.value
+        return keptFolders.value
+    }
     /// Sent before the update answers.
     let partway = Box<[RemoteFile]?>(nil)
 
@@ -352,15 +398,8 @@ private final class FakeList: LibraryManager {
         revision.value += 1
         for (month, files) in Dictionary(grouping: files, by: { $0.takenMonth ?? "" }) {
             let items = BackedUpItem.grouping(files)
-            var folders: [String: ItemCount] = [:]
-            for item in items {
-                if let folder = item.ownFolder {
-                    folders[folder, default: ItemCount()].all += 1
-                }
-            }
             index.months[month] = MonthSummary(
-                items: ItemCount(all: items.count, videos: items.count(where: \.isOnlyVideo)), folders: folders,
-                files: files.count, revision: revision.value)
+                items: items.count, paths: Set(items.map(\.folderPath)), files: files.count, revision: revision.value)
         }
         return index
     }
@@ -397,6 +436,12 @@ private final class FakeRestores: PhotoRestoreManager {
         report(items.count)
         return try result.value.get()
     }
+}
+
+private func named(_ name: String, group: UUID? = nil, video: Bool = false) -> RemoteFile {
+    RemoteFile(
+        id: UUID(), name: name, contentType: video ? "video/quicktime" : "image/heic", sizeBytes: 1, sha256: Data(),
+        uploadedAt: Date(), takenMonth: "2026-12", groupID: group)
 }
 
 private func photo(_ month: String?, at time: Double?) -> RemoteFile {
@@ -457,7 +502,8 @@ private func photo(_ month: String?, at time: Double?) -> RemoteFile {
         backup.removeError.value = .accountRemoved
         let model = PhotoLibraryModel(
             library: files, restores: FakeRestores(), backup: backup, device: FakeDevice(), photos: FakeLibrary(),
-            folding: FakeFolding(), onAccountChanged: { asked.value += 1 }, onSignInExpired: {})
+            folders: FakeFolders(),
+            onAccountChanged: { asked.value += 1 }, onSignInExpired: {})
 
         await model.load()
         await model.loadDeleted()
@@ -474,14 +520,182 @@ struct PhotoLibraryModelTests {
     private let backup = FakePhotoBackup()
     private let device = FakeDevice()
     private let photos = FakeLibrary()
-
-    private let folding = FakeFolding(["2026-12", "2026-11", "2025-12", ""])
+    private let changes = FakeFolders()
 
     private func makeModel() -> PhotoLibraryModel {
         PhotoLibraryModel(
-            library: files, restores: restores, backup: backup, device: device, photos: photos, folding: folding,
-            now: { Date(timeIntervalSince1970: 1_800_000_000) }
+            library: files, restores: restores, backup: backup, device: device, photos: photos,
+            folders: changes
         ) { [signedOut] in signedOut.value = true }
+    }
+
+    /// A model showing the month the tests put things in.
+    private func openModel(_ folder: String = "2026/12") async -> PhotoLibraryModel {
+        let model = makeModel()
+        await model.load()
+        await model.open(folder)
+        return model
+    }
+
+    @Test func rename_FreeName_IsDoneAtOnce_AndTheExtensionOfALivePhotoVideoKept() async {
+        let group = UUID()
+        let item = BackedUpItem.grouping([
+            named("IMG.heic", group: group), named("IMG.mov", group: group, video: true),
+        ])[0]
+        let model = makeModel()
+
+        await model.rename(item, to: "Cat.heic")
+
+        #expect(changes.asked.value == ["clashes", "relocate keeping both"])
+        #expect(changes.relocations.value.map(\.name) == ["Cat.heic", "Cat.mov"])
+        await model.rename(item, to: "a/b")
+        #expect(model.message == "A name cannot have / or \\ in it.")
+    }
+
+    @Test func move_TakenName_AsksFirst_AndReplaceDeletesTheOtherAfterwards() async {
+        let item = BackedUpItem.grouping([named("a.jpg")])[0]
+        changes.taken.value = 1
+        changes.replaced.value = [named("a.jpg")]
+        let model = makeModel()
+
+        await model.move([item], into: "Trips")
+        #expect(model.nameQuestion?.message == "1 name already used there.")
+        #expect(changes.asked.value == ["clashes"])
+        model.cancelNameQuestion()
+        await model.replace()
+        #expect(changes.asked.value == ["clashes"])
+
+        await model.move([item], into: "Trips")
+        await model.replace()
+        #expect(changes.asked.value.last == "relocate replacing" && backup.removed.value.count == 1)
+        #expect(model.nameQuestion == nil)
+
+        await model.move([item], into: "Trips")
+        await model.keepBoth()
+        #expect(changes.asked.value.last == "relocate keeping both")
+    }
+
+    @Test func move_ToWhereItIs_DoesNothing() async {
+        let model = makeModel()
+
+        await model.move(BackedUpItem.grouping([named("a.jpg")]), into: "2026/12")
+
+        #expect(changes.asked.value.isEmpty)
+    }
+
+    @Test func deleteSeveral_KeepsTheirFoldersAndDeletesEach() async {
+        let model = makeModel()
+
+        await model.delete(BackedUpItem.grouping([named("a.jpg"), named("b.jpg")]))
+
+        #expect(changes.asked.value == ["keep 2026/12"] && backup.removed.value.count == 2)
+    }
+
+    @Test func selecting_EndsOnOpeningAFolderAndClearsTheSelection() async {
+        files.stored.value = .success([photo("2026-12", at: 1)])
+        let model = await openModel()
+
+        model.selectAll()
+        #expect(model.isSelecting && model.selectedItems.count == 1)
+        await model.open("")
+
+        #expect(!model.isSelecting && model.selection.isEmpty)
+    }
+
+    @Test func makeFolder_WithTheNameOfAFixedFolder_OrBesideTheYears_IsRefused() async {
+        let model = makeModel()
+
+        await model.makeFolder(named: "contacts")
+        #expect(model.message != nil && changes.asked.value.isEmpty)
+
+        await model.openLibrary()
+        await model.makeFolder(named: "Trips")
+        #expect(changes.asked.value.isEmpty)
+    }
+
+    @Test func makeFolder_CreatesItInTheOneShown() async {
+        let model = await openModel()
+
+        await model.makeFolder(named: "Scans")
+
+        #expect(changes.asked.value == ["create 2026/12/Scans"])
+        #expect(model.folderWork == nil && model.message == nil)
+    }
+
+    @Test func folderNames_ThatTheServerRefuses_AreNotSent() async {
+        let model = makeModel()
+
+        await model.makeFolder(named: "a/b")
+        #expect(model.message == "A folder name cannot have < > : \" / \\ | ? * in it.")
+        await model.renameFolder("Trips", to: ".x")
+        #expect(model.message == "A folder name cannot start or end with a dot or a space.")
+        await model.moveFolder("Trips", into: Array(repeating: "a", count: 10).joined(separator: "/"))
+        #expect(model.message == "That folder is too deep or its path too long.")
+        #expect(changes.asked.value.isEmpty)
+    }
+
+    @Test func renameAndMove_GoToTheNewPath_AndNothingWhenItIsTheSame() async {
+        let model = makeModel()
+
+        await model.renameFolder("A/Trips", to: "Trips")
+        await model.moveFolder("A/Trips", into: "A")
+        #expect(changes.asked.value.isEmpty)
+
+        await model.renameFolder("A/Trips", to: "Travel")
+        await model.moveFolder("A/Trips", into: "")
+        #expect(changes.asked.value == ["move A/Trips > A/Travel", "move A/Trips > Trips"])
+    }
+
+    @Test func renameFolder_NameTaken_SaysSo() async {
+        changes.error.value = .folderNameTaken
+        let model = makeModel()
+
+        await model.renameFolder("Trips", to: "Empty")
+
+        #expect(model.message == "A folder with that name is already there." && model.folderWork == nil)
+    }
+
+    @Test func destinations_LeaveOutTheFolderAndWhatIsInIt() async {
+        changes.paths.value = ["A", "A/B", "A/B/C", "D"]
+        let model = makeModel()
+
+        #expect(await model.destinations(for: "A/B") == ["", "A", "D"])
+        changes.error.value = .unreachable
+        #expect(await model.destinations(for: "A/B") == nil && model.message != nil)
+    }
+
+    @Test func deletion_SaysWhatIsInTheFolder() async {
+        let model = makeModel()
+
+        #expect(await model.deletion(of: "Trips")?.message == "It is empty.")
+        changes.inside.value = [photo("2026-12", at: 1)]
+        #expect(await model.deletion(of: "Trips")?.message.hasPrefix(
+            "It has 1 file in it. They go to Recently deleted, where you can recover them for 30 days.") == true)
+        changes.days.value = nil
+        changes.inside.value.append(photo("2026-12", at: 2))
+        #expect(await model.deletion(of: "Trips")?.message.contains(
+            "2 files in it. They go to Recently deleted, where you can recover them until the server erases them.")
+            == true)
+    }
+
+    @Test func deleteFolder_DeletesItemByItemThenForgetsTheFolder() async {
+        changes.inside.value = [photo("2026-12", at: 1), photo("2026-12", at: 2)]
+        let model = makeModel()
+
+        await model.deleteFolder("A/Trips")
+
+        #expect(changes.asked.value == ["keep A", "files A/Trips", "forget A/Trips"])
+        #expect(backup.removed.value.count == 2)
+    }
+
+    @Test func deleteFolder_AFileThatCannotBeDeleted_KeepsTheFolder() async {
+        changes.inside.value = [photo("2026-12", at: 1)]
+        backup.removeError.value = .unreachable
+        let model = makeModel()
+
+        await model.deleteFolder("Trips")
+
+        #expect(!changes.asked.value.contains("forget Trips") && model.message != nil)
     }
 
     @Test func load_ServerOutOfReach_ShowsTheSavedListWithItsDateAndNoAlert() async {
@@ -491,12 +705,13 @@ struct PhotoLibraryModelTests {
 
         await model.load()
 
-        #expect(model.shown.count == 1 && !model.isCurrent && model.message == nil)
+        await model.openLibrary()
+        #expect(model.folders == ["2026"] && !model.isCurrent && model.message == nil)
         #expect(model.asOf == Date(timeIntervalSince1970: 100))
 
         files.stored.value = .success([])
         await model.load()
-        #expect(model.isCurrent && model.shown.isEmpty)
+        #expect(model.isCurrent && model.folders.isEmpty && !model.hasItems)
     }
 
     @Test func load_ServerOutOfReachAndNothingSaved_IsNotCurrent() async {
@@ -505,116 +720,163 @@ struct PhotoLibraryModelTests {
 
         await model.load()
 
-        #expect(!model.isCurrent && model.shown.isEmpty && model.message == nil)
+        #expect(!model.isCurrent && model.folders.isEmpty && model.message == nil)
     }
 
-    @Test func load_FirstTime_OpensOnlyTheNewestMonthAndReadsNoOther() async {
+    @Test func openLibrary_ShowsOnlyYearsAndReadsNoMonth() async {
         files.stored.value = .success([photo("2026-12", at: 3), photo("2026-11", at: 2), photo("2025-12", at: 1)])
-        folding.kept = nil
         let model = makeModel()
 
         await model.load()
+        // Nothing of the backup is at the root.
+        #expect(model.isAtRoot && model.folders.isEmpty && model.items.isEmpty)
+        await model.openLibrary()
 
-        #expect(files.read.value == ["2026-12"] && device.onScreen.value == ["2026-12"])
-        #expect(model.shown.map(\.count) == [1, 1, 1] && model.shown.map(\.items.count) == [1, 0, 0])
-        #expect(folding.kept == ["2026-12"])
+        #expect(model.isInLibrary && model.folders == ["2026", "2025"] && model.items.isEmpty)
+        #expect(files.read.value.isEmpty && !model.isOpening && !model.canRestoreFolder)
+        #expect(model.uploadFolder == "/")
     }
 
-    @Test func toggleCollapsed_Month_ReadsItWhenOpenedAndIsRemembered() async {
-        files.saved_.value = [photo("2026-12", at: 2), photo("2026-11", at: 1)]
+    @Test func open_YearThenMonth_ReadsOnlyThatMonth() async {
+        files.stored.value = .success([photo("2026-12", at: 3), photo("2026-11", at: 2), photo("2025-12", at: 1)])
+        let model = await openModel("2026")
+        #expect(model.folders == ["2026/12", "2026/11"] && model.items.isEmpty && files.read.value.isEmpty)
+
+        await model.open("2026/11")
+
+        #expect(model.items.count == 1 && model.folders.isEmpty && model.uploadFolder == "2026/11")
+        #expect(files.read.value == ["2026-11"] && device.onScreen.value == ["2026-11"])
+    }
+
+    @Test func load_FoldersOfTheUsersOwn_ComeFirstAndUndatedLast() async {
+        let filed = { (folder: String?, month: String?) in
+            RemoteFile(
+                id: UUID(), name: "a.jpg", contentType: "image/jpeg", sizeBytes: 1, sha256: Data(),
+                uploadedAt: Date(), takenMonth: month, folder: folder)
+        }
+        let atTop = filed("/", "2026-12")
+        let scan = filed("Family/Scans", "2026-12")
+        let older = filed("Family/Scans", "2025-01")
+        files.stored.value = .success([atTop, scan, older, filed(nil, nil), filed("2026/12", "2026-12")])
+        files.serverFolders.value = ["Empty", "Family/Scans"]
+        let model = await openModel("")
+
+        #expect(model.folders == ["Empty", "Family"] && model.items.map(\.id) == [atTop.id] && !model.isInLibrary)
+        await model.openLibrary()
+        #expect(model.folders == ["2026", "Undated"] && model.items.isEmpty)
+        await model.open("Family")
+        #expect(model.folders == ["Family/Scans"] && model.items.isEmpty && model.canRestoreFolder)
+        // Both months that have something in it.
+        await model.open("Family/Scans")
+        #expect(model.items.map(\.id) == [scan.id, older.id])
+        await model.open("Empty")
+        #expect(model.items.isEmpty && model.folders.isEmpty && !model.isOpening && !model.canRestoreFolder)
+    }
+
+    @Test func load_ServerOutOfReach_ShowsTheEmptyFoldersKept() async {
+        files.saved_.value = [photo("2026-12", at: 1)]
+        files.keptFolders.value = ["Empty"]
         files.stored.value = .failure(.unreachable)
-        folding.kept = ["2026-12"]
         let model = makeModel()
+
         await model.load()
 
-        await model.toggleCollapsed(model.shown[1])
-        #expect(!model.isCollapsed(model.shown[1]) && model.shown[1].items.count == 1)
-        model.toggle(model.shown[1])
-        await model.toggleCollapsed(model.shown[1])
-
-        // Kept while something in it is selected, so the selection can be acted on.
-        #expect(model.shown[1].items.isEmpty && model.selectedCount(in: model.shown[1]) == 1)
-        await model.restoreSelection()
-        #expect(restores.asked.value.count == 1)
-        #expect(makeModel().isCollapsed(model.shown[1]) && folding.kept == ["2026-12"])
+        #expect(model.folders == ["Empty"])
+        await model.openLibrary()
+        #expect(model.folders == ["2026"])
     }
 
-    @Test func toggleCollapsed_Year_LeavesItsMonthsAsTheyWere() async {
-        files.stored.value = .success([photo("2026-12", at: 3), photo("2026-11", at: 2), photo("2025-12", at: 1)])
-        let model = makeModel()
+    @Test func load_OpenFolderGoneFromTheServer_StaysAndIsEmpty() async {
+        files.stored.value = .success([photo("2026-12", at: 3)])
+        let model = await openModel()
+
+        files.stored.value = .success([])
         await model.load()
-        #expect(model.years.map(\.id) == ["2026", "2025"] && model.years[0].months.count == 2)
-        let year = model.years[0]
-        model.selection = [year.months[0].items[0].id]
 
-        await model.toggleCollapsed(year.months[1])
-        await model.toggleCollapsed(year)
-
-        #expect(makeModel().isCollapsed(year) && !model.isCollapsed(year.months[0]))
-        #expect(year.itemCount == 2 && model.selectedCount(in: year) == 1)
-        #expect(device.onScreen.value == ["2025-12"])
-        // Going to a month opens its year too.
-        await model.expand(year.months[1])
-        #expect(!model.isCollapsed(model.years[0]) && !model.isCollapsed(year.months[1]))
+        #expect(model.folder == "2026/12" && model.items.isEmpty && model.folders.isEmpty)
     }
 
-    @Test func load_FirstReading_ShowsMonthsAsTheyArrive() async {
+    @Test func open_AnotherFolder_DropsTheSelection() async {
+        files.stored.value = .success([photo("2026-12", at: 3)])
+        let model = await openModel()
+        model.selectAll()
+        #expect(model.selection.count == 1)
+
+        await model.open("2026")
+
+        #expect(model.selection.isEmpty)
+    }
+
+    @Test func load_FirstReading_ShowsFoldersAsTheyArrive() async {
         files.partway.value = [photo("2026-12", at: 3)]
         files.stored.value = .failure(.unreachable)
         let model = makeModel()
 
         await model.load()
+        await model.openLibrary()
 
-        #expect(model.shown.map(\.id) == ["2026-12"] && model.reading == nil && !model.isCurrent)
+        #expect(model.folders == ["2026"] && model.reading == nil && !model.isCurrent)
     }
 
-    @Test func filter_EachChoice_ShowsOnlyThat() async {
-        let still = photo("2026-12", at: 2)
+    @Test func restoreFolder_TakesWhatIsInItAndBelowOfTheKindShown() async {
+        let still = photo("2026-12", at: 3)
+        let older = photo("2026-11", at: 2)
         let clip = RemoteFile(
             id: UUID(), name: "a.mov", contentType: "video/quicktime", sizeBytes: 1, sha256: Data(),
             uploadedAt: Date(), takenMonth: "2026-11")
-        files.stored.value = .success([still, clip])
-        device.here.value = DevicePresence(onDevice: [still.id: "local"])
-        photos.granted.value = .limited
-        let model = makeModel()
-        await model.load()
+        files.stored.value = .success([still, older, clip, photo("2025-12", at: 1)])
+        let model = await openModel("2026")
 
-        #expect(model.shown.count == 2 && model.isLimited)
-        model.filter = .photos
-        #expect(model.shown.flatMap(\.items).map(\.id) == [still.id])
-        model.filter = .videos
-        #expect(model.shown.flatMap(\.items).map(\.id) == [clip.id])
-        model.filter = .notOnPhone
-        #expect(model.shown.flatMap(\.items).map(\.id) == [clip.id])
-        #expect(model.missingCount == 1)
-        model.filter = .all
-        #expect(await model.thumbnail(of: model.shown[0].items[0]) == Data("local".utf8))
+        await model.restoreFolder()
+        #expect(Set(restores.asked.value.map(\.id)) == [still.id, older.id, clip.id])
 
-        await model.restoreMissing()
+        await model.show(.videos)
+        await model.restoreFolder()
         #expect(restores.asked.value.map(\.id) == [clip.id])
-        await model.restore(model.shown[0])
-        #expect(restores.asked.value.map(\.id) == [still.id])
+
+        restores.asked.value = []
+        await model.open("")
+        await model.restoreFolder()
+        #expect(restores.asked.value.isEmpty)
     }
 
-    @Test func folder_Chosen_ShowsOnlyWhatIsInIt() async {
-        let filed = { (folder: String?) in
-            RemoteFile(
-                id: UUID(), name: "a.jpg", contentType: "image/jpeg", sizeBytes: 1, sha256: Data(),
-                uploadedAt: Date(), takenMonth: "2026-12", folder: folder)
-        }
-        let scan = filed("Family/Scans")
-        files.stored.value = .success([scan, filed("2026/12"), filed(nil)])
-        let model = makeModel()
-        await model.load()
-        #expect(model.folders == ["Family/Scans"] && model.shown.flatMap(\.items).count == 3)
+    @Test func filter_PhotosAndVideos_ApplyInTheFolderShown() async {
+        let still = photo("2026-12", at: 2)
+        let clip = RemoteFile(
+            id: UUID(), name: "a.mov", contentType: "video/quicktime", sizeBytes: 1, sha256: Data(),
+            uploadedAt: Date(), takenMonth: "2026-12")
+        files.stored.value = .success([still, clip])
+        let model = await openModel()
 
-        model.folder = "Family/Scans"
-        #expect(model.shown.flatMap(\.items).map(\.id) == [scan.id])
+        await model.show(.photos)
+        #expect(model.items.map(\.id) == [still.id])
+        await model.show(.videos)
+        #expect(model.items.map(\.id) == [clip.id])
+        await model.show(.all)
+        #expect(model.items.count == 2)
+    }
 
-        // Gone from the server, so there is nothing left to show it for.
-        files.stored.value = .success([filed("2026/12")])
-        await model.load()
-        #expect(model.folder == nil && model.folders.isEmpty && model.shown.flatMap(\.items).count == 1)
+    @Test func filter_NotOnPhone_IsOneListForTheWholeLibrary() async {
+        let here = photo("2026-12", at: 3)
+        let gone = photo("2026-11", at: 2)
+        let older = photo("2025-12", at: 1)
+        files.stored.value = .success([here, gone, older])
+        device.here.value = DevicePresence(onDevice: [here.id: "local"])
+        photos.granted.value = .limited
+        let model = await openModel()
+        #expect(await model.thumbnail(of: model.items[0]) == Data("local".utf8))
+        model.selectAll()
+
+        await model.show(.notOnPhone)
+
+        #expect(model.items.map(\.id) == [gone.id, older.id] && model.folders.isEmpty)
+        #expect(model.missingCount == 2 && model.isLimited && model.selection.isEmpty && !model.canRestoreFolder)
+        await model.restoreMissing()
+        #expect(restores.asked.value.map(\.id) == [gone.id, older.id])
+
+        // Back where it was.
+        await model.show(.all)
+        #expect(model.folder == "2026/12" && model.items.map(\.id) == [here.id])
     }
 
     @Test func removal_Agreed_RemovesAndSaysSo() async {
@@ -622,11 +884,10 @@ struct PhotoLibraryModelTests {
         var plan = RemovalPlan()
         plan.candidates = [.init(id: "local", changedAt: nil, checksums: [])]
         device.plan.value = .success(plan)
-        let model = makeModel()
-        await model.load()
+        let model = await openModel()
         await model.planRemoval()
         #expect(device.planned.value.isEmpty)
-        model.toggle(model.shown[0])
+        model.selectAll()
 
         await model.planRemoval()
         #expect(model.removal == plan && model.message == nil && !model.isBusy)
@@ -671,9 +932,8 @@ struct PhotoLibraryModelTests {
         plan.notBackedUp = 2
         plan.unreadable = 3
         device.plan.value = .success(plan)
-        let model = makeModel()
-        await model.load()
-        model.toggle(model.shown[0])
+        let model = await openModel()
+        model.selectAll()
 
         await model.planRemoval()
         #expect(model.removal == nil)
@@ -685,27 +945,14 @@ struct PhotoLibraryModelTests {
         #expect(model.message == errorText(for: SanctuaryError.unreachable))
     }
 
-    @Test func load_GroupsByMonthNewestFirstAndUndatedLast() async {
-        files.stored.value = .success(
-            [photo("2026-11", at: 1), photo(nil, at: nil), photo("2026-12", at: 3), photo("2026-12", at: 2)])
-        let model = makeModel()
+    @Test func selectAll_SelectsWhatIsShown() async {
+        files.stored.value = .success([photo("2026-12", at: 3), photo("2026-12", at: 2), photo("2026-11", at: 1)])
+        let model = await openModel()
 
-        await model.load()
+        model.selectAll()
 
-        #expect(model.shown.map(\.id) == ["2026-12", "2026-11", ""])
-        #expect(model.shown[0].items.count == 2)
-    }
-
-    @Test func toggle_Month_SelectsAllThenNone() async {
-        files.stored.value = .success([photo("2026-12", at: 3), photo("2026-12", at: 2)])
-        let model = makeModel()
-        await model.load()
-
-        model.selection = [model.shown[0].items[0].id]
-        model.toggle(model.shown[0])
-        #expect(model.selection.count == 2)
-        model.toggle(model.shown[0])
-        #expect(model.selection.isEmpty)
+        #expect(model.selection == Set(model.items.map(\.id)) && model.selection.count == 2)
+        #expect(model.items.map(\.takenAt) == [3, 2].map(Date.init(timeIntervalSince1970:)))
     }
 
     @Test(arguments: [
@@ -717,9 +964,8 @@ struct PhotoLibraryModelTests {
     func restoreSelection_Done_ClearsItAndSaysWhatHappened(result: RestoreResult, text: String) async {
         files.stored.value = .success([photo("2026-12", at: 3)])
         restores.result.value = .success(result)
-        let model = makeModel()
-        await model.load()
-        model.toggle(model.shown[0])
+        let model = await openModel()
+        model.selectAll()
 
         await model.restoreSelection()
 
@@ -731,15 +977,14 @@ struct PhotoLibraryModelTests {
     func delete_Item_RemovesItAndReloads(error: SanctuaryError?) async {
         files.stored.value = .success([photo("2026-12", at: 3)])
         backup.removeError.value = error
-        let model = makeModel()
-        await model.load()
-        let item = model.shown[0].items[0]
+        let model = await openModel()
+        let item = model.items[0]
         files.stored.value = .success([])
 
         await model.delete(item)
 
         #expect(backup.removed.value == [item])
-        #expect(model.shown.isEmpty)
+        #expect(model.items.isEmpty)
         #expect((model.message != nil) == (error != nil))
     }
 
@@ -780,9 +1025,8 @@ struct PhotoLibraryModelTests {
     func failures_AreShownOrSignOut(error: SanctuaryError) async {
         files.stored.value = .success([photo("2026-12", at: 3)])
         restores.result.value = .failure(error)
-        let model = makeModel()
-        await model.load()
-        model.toggle(model.shown[0])
+        let model = await openModel()
+        model.selectAll()
 
         await model.restoreSelection()
         #expect(model.selection.count == 1)

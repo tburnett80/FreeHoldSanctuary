@@ -99,6 +99,16 @@ final class FakeServer: RemoteFileAccessor {
     let folderList = Shared<[String]?>(nil)
     let storedFolderList = Shared<[StoredFolder]>([])
     let deletedFolders = Shared<[UUID]>([])
+    let savedFolders = Shared<[(id: UUID, path: String?, sealed: SealedRecord?)]>([])
+    let refiled = Shared<[(id: UUID, name: String?, folder: String?, sealed: SealedRecord?)]>([])
+    func saveFolder(id: UUID, path: String?, sealed: SealedRecord?, on server: URL, accessToken: String) async throws {
+        savedFolders.change { $0.append((id, path, sealed)) }
+    }
+    func setDetails(
+        of id: UUID, name: String?, folder: String?, sealed: SealedRecord?, on server: URL, accessToken: String
+    ) async throws {
+        refiled.change { $0.append((id, name, folder, sealed)) }
+    }
     func storedFolders(on server: URL, accessToken: String) async throws -> [StoredFolder] { storedFolderList.value }
     func deleteFolder(id: UUID, on server: URL, accessToken: String) async throws { deletedFolders.change { $0.append(id) } }
     let log = ChangeLog()

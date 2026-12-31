@@ -2,7 +2,7 @@
 
 The iPhone app for [FreeHold](https://github.com/tburnett80/FreeHold): backs up your phone to a server you or someone you trust runs. On the phone the app is called FreeHold.
 
-So far it signs in, backs up your photos and videos, also now and then while it is not open, and restores them to Photos by month. It only keeps a download that is identical to the original. It can also keep contacts and calendars the same across your devices; this is new and only tested against made-up data. A new account can turn on encryption: photos and videos are then encrypted on the phone in the [`age`](https://age-encryption.org) format, and the server cannot read them. Without it, whoever runs the server can.
+So far it signs in, backs up your photos and videos, also now and then while it is not open, and restores them to Photos, browsed, renamed, moved and deleted by folder as in the web app. It only keeps a download that is identical to the original. It can also keep contacts and calendars the same across your devices; this is new and only tested against made-up data. A new account can turn on encryption: photos and videos are then encrypted on the phone in the [`age`](https://age-encryption.org) format, and the server cannot read them. Without it, whoever runs the server can.
 
 The first sign-in walks you through a three-step Setup. After that, every backup switch is in the app's Settings, the Backup tab shows how the backup is going, and "Wi-Fi only" keeps photos and videos off mobile data.
 

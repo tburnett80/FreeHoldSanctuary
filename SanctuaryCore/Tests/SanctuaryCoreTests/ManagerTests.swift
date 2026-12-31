@@ -179,10 +179,11 @@ import Testing
             cache: DiskChecksumCacheAccessor(file: ids.url.appending(path: "checksums")),
             vaults: FixedVaults(files: local), library: engine)
         var filed = Sample.remoteFile(name: "a")
-        filed.folder = "Family"
+        // The folder above it is offered too.
+        filed.folder = "Family/Scans"
         remote.held.value = [filed, Sample.remoteFile(name: "b")]
 
-        #expect(try await encrypting.folders() == ["Family"])
+        #expect(try await encrypting.folders() == ["Family", "Family/Scans"])
     }
 
     @Test func folders_Encrypting_IncludeStoredOnesThatCanBeRead() async throws {

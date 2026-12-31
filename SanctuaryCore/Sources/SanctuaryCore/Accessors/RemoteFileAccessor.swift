@@ -19,6 +19,14 @@ public protocol RemoteFileAccessor: Sendable {
     func folders(on server: URL, accessToken: String) async throws -> [String]?
     /// The folders kept by themselves, empty ones included. None from a server without them.
     func storedFolders(on server: URL, accessToken: String) async throws -> [StoredFolder]
+    /// Creates a stored folder, or renames or moves the one with this id. An encrypted account sends `sealed`, the
+    /// encrypted path and its key, in place of `path`.
+    func saveFolder(id: UUID, path: String?, sealed: SealedRecord?, on server: URL, accessToken: String) async throws
+    /// Gives a stored file another name or folder. Only what is not nil changes. An encrypted file takes `sealed`, all
+    /// its details encrypted anew, in place of both.
+    func setDetails(
+        of id: UUID, name: String?, folder: String?, sealed: SealedRecord?, on server: URL, accessToken: String
+    ) async throws
     /// Removes a stored folder, never a file. Does nothing when it is not there.
     func deleteFolder(id: UUID, on server: URL, accessToken: String) async throws
     /// Keeps a small picture of a stored file, replacing any there is.

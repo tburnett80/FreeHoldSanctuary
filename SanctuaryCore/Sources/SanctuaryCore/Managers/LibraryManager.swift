@@ -6,6 +6,10 @@ public protocol LibraryManager: Sendable {
     func saved() async -> LibraryIndex?
     /// Brings the list up to date with the server.
     func update(report: @escaping @Sendable (LibraryProgress) -> Void) async throws -> LibraryIndex
+    /// The folders the server said it has, empty ones included, without asking it.
+    func savedFolders() async -> [String]
+    /// Asks the server for them and keeps the answer.
+    func updateFolders() async throws -> [String]
     /// A month's items, newest first, without those in Recently deleted.
     func items(inMonth month: String) async throws -> [BackedUpItem]
     /// Every item, newest first, with only what comparing them with the device takes: no names.
@@ -30,6 +34,14 @@ public struct DefaultLibraryManager: LibraryManager {
 
     public func update(report: @escaping @Sendable (LibraryProgress) -> Void) async throws -> LibraryIndex {
         try await library.update(report: report)
+    }
+
+    public func savedFolders() async -> [String] {
+        await library.savedFolders()
+    }
+
+    public func updateFolders() async throws -> [String] {
+        try await library.updateFolders()
     }
 
     public func items(inMonth month: String) async throws -> [BackedUpItem] {

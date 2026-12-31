@@ -106,6 +106,14 @@ struct FakePage: SignInPageAccessor {
     func signIn(at page: URL, callbackScheme: String) async throws -> URL { try answer(page) }
 }
 
+/// For the fakes that take no changes to names and folders.
+extension RemoteFileAccessor {
+    func saveFolder(id: UUID, path: String?, sealed: SealedRecord?, on server: URL, accessToken: String) async throws {}
+    func setDetails(
+        of id: UUID, name: String?, folder: String?, sealed: SealedRecord?, on server: URL, accessToken: String
+    ) async throws {}
+}
+
 final class FakeRemoteFiles: RemoteFileAccessor {
     func delete(id: UUID, from server: URL, accessToken: String) async throws {}
     func listDeleted(after: UUID?, on server: URL, accessToken: String) async throws -> RemoteFilePage {

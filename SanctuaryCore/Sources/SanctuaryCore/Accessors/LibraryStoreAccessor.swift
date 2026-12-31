@@ -10,6 +10,9 @@ public protocol LibraryStoreAccessor: Sendable {
     func shortFiles(inMonth month: String) throws -> [RemoteFile]
     /// Replaces a month's lists. Empty ones remove the month.
     func save(_ files: [RemoteFile], short: [RemoteFile], inMonth month: String) throws
+    /// The folders the server keeps, so that empty ones show without it.
+    func folders() throws -> [String]
+    func save(folders: [String]) throws
     func remove()
 }
 
@@ -49,6 +52,14 @@ public struct DiskLibraryStoreAccessor: LibraryStoreAccessor {
             try write(files, "full-" + month)
             try write(short, "short-" + month)
         }
+    }
+
+    public func folders() throws -> [String] {
+        try read([String].self, "folders") ?? []
+    }
+
+    public func save(folders: [String]) throws {
+        try write(folders, "folders")
     }
 
     public func remove() {

@@ -20,11 +20,11 @@ public final class TransferModel {
         case failed(FileToUpload)
     }
 
-    /// Checked copies of an item's files, to save or share.
+    /// Checked copies of the files of one or more items, to save, share or open in another app.
     public struct Download: Identifiable, Equatable {
-        public let item: BackedUpItem
+        public let items: [BackedUpItem]
         public let copies: [URL]
-        public var id: UUID { item.id }
+        public var id: UUID { items[0].id }
     }
 
     /// What a picked item is called and where it can go.
@@ -211,7 +211,7 @@ public final class TransferModel {
 
     /// Sends the picked item once the user has said as what and where to.
     /// - Parameter name: Nothing typed keeps the original name.
-    /// - Parameter folder: A path such as "Family/Scans". Nothing is the top of the Library.
+    /// - Parameter folder: A path such as "Family/Scans". Nothing is the root.
     public func sendPicked(as name: String, to folder: String) async {
         guard upload == .choosingFolder, var asked = choice else { return }
         choice = nil
@@ -308,7 +308,7 @@ public final class TransferModel {
     }
 
     private static func place(_ folder: String) -> String {
-        folder == Folders.top ? "at the top of the Library" : "in \(folder)"
+        folder == Folders.top ? "in My files" : "in \(folder)"
     }
 
     private func stop(_ why: String) {
@@ -336,15 +336,19 @@ public final class TransferModel {
 
     /// Downloads every file of an item. Nothing is offered unless all of them are identical to what was uploaded.
     public func save(_ item: BackedUpItem) async {
-        guard downloading == nil else { return }
-        downloading = item.id
+        await save([item])
+    }
+
+    public func save(_ items: [BackedUpItem]) async {
+        guard downloading == nil, let first = items.first else { return }
+        downloading = first.id
         defer { downloading = nil }
         var copies: [URL] = []
         do {
-            for file in item.files {
+            for file in items.flatMap(\.files) {
                 copies.append(try await backup.download(file))
             }
-            download = Download(item: item, copies: copies)
+            download = Download(items: items, copies: copies)
         } catch {
             copies.forEach(backup.discard)
             show(error)

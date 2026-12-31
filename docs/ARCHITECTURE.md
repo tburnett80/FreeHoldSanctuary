@@ -80,7 +80,7 @@ Files are sent through a background URL session (`BackgroundUploads`), so what i
 
 ## Uploading a file
 
-"+" in the Library tab uploads one photo or video from Photos, or any file from Files. The user is asked for its name and folder (see Folders).
+"+" in the My files tab uploads one photo or video from Photos, or any file from Files. The user is asked for its name and folder (see Folders).
 
 1. The item's originals are exported from Photos, or the picked file is copied, to a temporary folder.
 2. The copy's size and SHA-256 are computed while reading it in pieces.
@@ -117,7 +117,7 @@ The ID of each backup upload is kept on the device, by the file's checksum, so c
 
 ## Restoring
 
-The Library tab is a grid by month. A selection, a month or everything not on the device can be restored. Files that are not photos or videos are never added to Photos; "Save or share a copy" gets them. Each file is downloaded and compared with its checksum, and the item is added to Photos with its original date. Items still on the device are passed over.
+The My files tab shows one folder at a time (see Folders). A selection, a folder with what is below it, or everything not on the device can be restored. Files that are not photos or videos are never added to Photos; "Save or share a copy" gets them. Each file is downloaded and compared with its checksum, and the item is added to Photos with its original date. Items still on the device are passed over.
 
 "On the device" is judged by the checksums a backup has kept. An original not read yet is not recognised, so restoring it makes a second copy; the app warns before restoring everything when that can happen.
 
@@ -132,7 +132,7 @@ Only when the user asks, for a selection:
 
 Albums and favourites are not backed up.
 
-## Pictures in the Library tab
+## Pictures in the My files tab
 
 The phone makes a small picture of each item it holds, keeps it, and gives it to the server after the file itself (`ThumbnailEngine`, 256 KB at most). The phone shows an edited item as edited, so such a picture is never kept or sent as the original's: it belongs to the edit. A backup also sends the ones the server is missing. A failure never counts against the backup, and the next run tries again.
 
@@ -144,35 +144,39 @@ For an item that is not on the device, such as after a reinstall, the Library lo
 
 The app keeps the server's list of files and asks only for what changed (`GET /api/v1/files/changes`, `LibraryEngine`). Each file on the server has a change number; the app sends the number it is up to and gets what was added, changed, deleted or erased since. The Library, backup, restore, "+" and "Remove from iPhone" all work from this list. A server without it has to be updated first.
 
-The first time, the whole list is read, 500 files at a time, and the Library shows months as they arrive. An interrupted read carries on where it was written last. Changes are written every ten pages, months first and the index last, so reading the same change twice does no harm. The list is read again from the start when the server answers `list_reset` (its database was rebuilt), when the count of files it holds differs from the server's, or when it cannot be read. A backup woken by iOS waits until the first read has finished with the app in front.
+The first time, the whole list is read, 500 files at a time, and the Library fills as they arrive. An interrupted read carries on where it was written last. Changes are written every ten pages, months first and the index last, so reading the same change twice does no harm. The list is read again from the start when the server answers `list_reset` (its database was rebuilt), when the count of files it holds differs from the server's, or when it cannot be read. A backup woken by iOS waits until the first read has finished with the app in front.
 
-It is kept in `LibraryStoreAccessor` as an index (counts and folders for each month) and two files for each month: a full one for the Library, and a short one without names and keys for comparing with the device. Encrypted details are read once, as they arrive. Each file is encrypted (ChaCha20-Poly1305) with a key of its own in the Keychain, is left out of iCloud and computer backups, and is removed on signing out.
+It is kept in `LibraryStoreAccessor` as an index (counts and folders for each month), the folders the server keeps, and two files for each month: a full one for the Library, and a short one without names and keys for comparing with the device. Encrypted details are read once, as they arrive. Each file is encrypted (ChaCha20-Poly1305) with a key of its own in the Keychain, is left out of iCloud and computer backups, and is removed on signing out.
 
-Opening the Library reads only the index and the open months. The month of today is open the first time, or else the newest; other months are read when opened and let go when closed, unless something in them is selected. The app remembers which months are open and which years are closed. Until the server has answered, the list shows its date and nothing that changes or fetches a file is offered.
+Opening the Library reads the index, and the months with something directly in the folder shown; the top of a library of only backed-up photos reads none. They are let go on leaving the folder. "Not on phone" is one list for the whole library, and reads the months that have something missing. Until the server has answered, the list shows its date and nothing that changes or fetches a file is offered.
 
 ## Thumbnails kept on the device
 
-They are kept in a folder for each month. Past 10,000 pictures or 500 MB, whole months are removed, the one shown longest ago first, until half of that is left (`ThumbnailCapEngine`). Open months stay. A month that is too large by itself keeps its most recently shown pictures once it is closed. A removed picture comes from the device or the server again when it is next shown, under "Wi-Fi only" as before.
+They are kept in a folder for each month. Past 10,000 pictures or 500 MB, whole months are removed, the one shown longest ago first, until half of that is left (`ThumbnailCapEngine`). The months on the screen stay. A month that is too large by itself keeps its most recently shown pictures once it has left the screen. A removed picture comes from the device or the server again when it is next shown, under "Wi-Fi only" as before.
 
 ## Folders
 
-"+" starts in the folder the Library shows, or else at the top of the Library, which is written `/` (`FreeHold-Folder`, and `folder` in encrypted details). A typed folder is made by uploading into it. The server decides which names it accepts. Content the server already has is not sent and not moved, and the app says where it is. Automatic backup never names a folder, so its files go by month.
+"+" starts in the folder that is open, or else at the root, which is written `/` (`FreeHold-Folder`, and `folder` in encrypted details), and the user can pick or type another. A typed folder is made by uploading into it. The server decides which names it accepts. Content the server already has is not sent and not moved, and the app says where it is. Automatic backup never names a folder, so its files go by month.
 
 A file's name can be changed before it is sent. When the folder has that name, whatever its case, the app asks: replace, which moves every file of the old item to Recently deleted after the new one is stored, or keep both, numbered like `report (1).pdf`.
 
 The folders offered include the empty ones made in the web app (`GET /api/v1/folders`). On an encrypted account their names are encrypted, and a key replacement moves them to the new key with everything else.
 
-The Library's "Folders" menu shows only what is in one folder, going by the folder each listed file has.
+The Library browses folders as the web app does: tiles for the folders directly in the one shown, with the same drawing, and below them only the files directly in it. Named folders come first, then years and months newest first, then `Undated`; the folder of a month is named after the month. The folders come from the path each listed file has, plus those the server keeps (`GET /api/v1/files/folders`, or `GET /api/v1/folders` when encrypted), which are saved on the device so that empty ones show offline. The root, "My files", shows Contacts, Calendar and Library, then the user's own folders and any file left loose at the top. This is only how things are shown: nothing on the server moves. The Library holds what photo backup makes, the folders of the years and `Undated`. Contacts and Calendar are searchable, read-only lists of what the server holds, a name and a summary line each (`SyncManager.entries`), whether or not sync is on.
+
+Folders and files are changed as in the web app (`FolderManager`). "+" makes a new folder, and touch and hold on a tile renames, moves or deletes it. Renaming or moving a folder changes its files one at a time (`PUT /api/v1/files/{id}/details`), so the app has to stay open, and what has gone over stays there if it stops. An encrypted account encrypts each file's details anew. Deleting a folder moves its files to Recently deleted, item by item, so that automatic backup does not send them again. A folder that is emptied by moving or deleting its files stays (`PUT /api/v1/folders/{id}`), except those of the years and months. Files can be renamed, moved, shared and deleted, one or several. Where a name is taken, the app asks: "Keep both" numbers the moved one, "Replace" moves the other to Recently deleted once the moved one is in place.
+
+Tapping an item downloads and checks it, then offers it to the share sheet, where an app on the phone can open it; the app has no viewer of its own. "Select" turns tapping into selecting.
 
 ## Deleting from the server
 
-Touching and holding an item in the Library tab moves it to Recently deleted, after asking. The server keeps it there until it is recovered, deleted for good from that screen, or erased by the server after its retention time. Until then it counts towards the user's limit. A Live Photo's two files are changed one after the other; if that stops half way, doing it again finishes it.
+Touching and holding an item in the My files tab moves it to Recently deleted, after asking. The server keeps it there until it is recovered, deleted for good from that screen, or erased by the server after its retention time. Until then it counts towards the user's limit. A Live Photo's two files are changed one after the other; if that stops half way, doing it again finishes it.
 
 A copy on the device stays. A backup sends nothing that is in Recently deleted, also after a reinstall, and nothing this installation deleted, even once erased. A reinstall forgets the latter.
 
 ## Downloading a file
 
-Touching and holding an item in the Library tab offers "Save or share a copy", which leaves Photos alone.
+Touching and holding an item in the My files tab offers "Save or share a copy", which leaves Photos alone.
 
 The file goes to a temporary folder and its size and SHA-256 are compared with the server's list. A file that is not identical is removed and never shown.
 

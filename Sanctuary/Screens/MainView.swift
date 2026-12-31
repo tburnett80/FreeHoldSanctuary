@@ -59,8 +59,8 @@ struct MainView: View {
         TabView {
             BackupView(model: backup, isEncrypted: encryption.isEncrypted, change: encryption.change)
                 .tabItem { Label("Backup", systemImage: "arrow.up.circle") }
-            LibraryView(model: library, transfers: transfers)
-                .tabItem { Label("Library", systemImage: "photo.on.rectangle") }
+            LibraryView(model: library, transfers: transfers, contacts: contacts, events: events)
+                .tabItem { Label("My files", systemImage: "folder") }
             SettingsView(server: server, app: setup.app, backup: backup, encryption: encryption, contacts: contacts, events: events, usage: usage)
                 .tabItem { Label("Settings", systemImage: "gearshape") }
         }

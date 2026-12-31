@@ -41,6 +41,11 @@ private final class FakeSync: SyncManager, @unchecked Sendable {
         try check()
         return [record]
     }
+    let listed = ListedRecord(id: UUID(), summary: .init(title: "Anna", detail: "555"))
+    func entries() async throws -> [ListedRecord] {
+        try check()
+        return [listed]
+    }
     func restore(_ record: DeletedRecord) async throws {
         try check()
         calls.append("restore")
@@ -99,6 +104,17 @@ private final class FakeSync: SyncManager, @unchecked Sendable {
         await model.turnOn()
 
         #expect(model.message == nil && asked > 0)
+    }
+
+    @Test func entries_AreReadWithSyncOff_AndAProblemIsSaid() async {
+        let model = model()
+
+        await model.loadEntries()
+        #expect(model.entries == [manager.listed] && model.entriesProblem == nil && !model.isOn)
+
+        manager.error = .unreachable
+        await model.loadEntries()
+        #expect(model.entriesProblem != nil && model.entries == [manager.listed])
     }
 
     @Test func deleted_Restored_LeavesTheList() async {
