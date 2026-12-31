@@ -8,6 +8,7 @@ import Testing
     private let providers = FakeProviders()
     private let keys = FakeKeys()
     private let setup = FakeSetup()
+    private let store = TestLibrary.store()
 
     private func manager(servers: FakeServers = FakeServers(), page: FakePage = FakePage())
         -> DefaultAccountManager
@@ -20,7 +21,7 @@ import Testing
                 accounts: accounts, providers: providers, addresses: addresses, now: { Sample.now }),
             keys: keys,
             syncStates: DiskSyncStateAccessor(folder: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)),
-            setup: setup)
+            setup: setup, library: store)
     }
 
     @Test func signIn_Succeeds_RemembersTheAccount() async throws {
@@ -99,6 +100,17 @@ import Testing
         #expect(providers.calls.value == ["revoke refresh-1"])
     }
 
+    @Test func signOut_AndSignInAsAnother_RemoveTheSavedLibrary() async throws {
+        try store.save(LibraryIndex(server: Sample.server))
+        accounts.save(Sample.account())
+        try await manager().signOut()
+        #expect(try store.index() == nil)
+
+        try store.save(LibraryIndex(server: Sample.server))
+        _ = try await manager().signIn(to: "freehold.test")
+        #expect(try store.index() == nil)
+    }
+
     @Test func signOut_ProviderOutOfReachOrAccountUnreadable_StillForgetsTheAccount() async throws {
         accounts.save(Sample.account())
         providers.revokeError.value = .unreachable
@@ -119,6 +131,7 @@ import Testing
     private let local: DiskLocalFileAccessor
     private let manager: DefaultBackupManager
     private let rule = FakeRule()
+    private let store = TestLibrary.store()
 
     init() {
         local = DiskLocalFileAccessor(root: folder.url)
@@ -129,7 +142,10 @@ import Testing
             photos: FakePhotos(),
             uploadIds: DiskUploadIdAccessor(file: ids.url.appending(path: "ids")), thumbnails: NoThumbnails(),
             cache: DiskChecksumCacheAccessor(file: ids.url.appending(path: "checksums")),
-            vaults: PlainVaults(files: local))
+            vaults: PlainVaults(files: local),
+            library: DefaultLibraryEngine(
+                accessTokens: FakeAccess(), accounts: TestLibrary.account(), remoteFiles: remote, store: store,
+                vaults: PlainVaults(files: local)))
     }
 
     private func picked(_ content: String = "hello") throws -> FileToUpload {
@@ -138,18 +154,22 @@ import Testing
         return FileToUpload(url: url, name: "a.txt", contentType: "text/plain")
     }
 
-    @Test func files_SeveralPages_AreAllReturnedNewestFirst() async throws {
-        let files = (0..<3).map { Sample.remoteFile(name: "\($0)") }
-        remote.pages.value = [
-            RemoteFilePage(files: Array(files[0...1]), next: files[1].id), RemoteFilePage(files: [files[2]], next: nil),
-        ]
-        #expect(try await manager.files().map(\.name) == ["2", "1", "0"])
-        #expect(remote.asked.value == [nil, files[1].id])
-    }
+    @Test func folders_Encrypting_AreTakenFromTheList() async throws {
+        let engine = DefaultLibraryEngine(
+            accessTokens: FakeAccess(), accounts: TestLibrary.account(), remoteFiles: remote, store: store,
+            vaults: FixedVaults(files: local))
+        let encrypting = DefaultBackupManager(
+            accessTokens: FakeAccess(), checksums: DefaultChecksumEngine(files: local) { TestSha256() },
+            remoteFiles: remote, localFiles: local,
+            uploader: DefaultUploadEngine(remoteFiles: remote, localFiles: local), rule: rule, photos: FakePhotos(),
+            uploadIds: DiskUploadIdAccessor(file: ids.url.appending(path: "ids")), thumbnails: NoThumbnails(),
+            cache: DiskChecksumCacheAccessor(file: ids.url.appending(path: "checksums")),
+            vaults: FixedVaults(files: local), library: engine)
+        var filed = Sample.remoteFile(name: "a")
+        filed.folder = "Family"
+        remote.held.value = [filed, Sample.remoteFile(name: "b")]
 
-    @Test func files_EmptyPageThatPointsOnwards_Stops() async throws {
-        remote.pages.value = [RemoteFilePage(files: [], next: UUID())]
-        #expect(try await manager.files().isEmpty)
+        #expect(try await encrypting.folders() == ["Family"])
     }
 
     @Test func upload_Stored_RemovesTheLocalCopy() async throws {
@@ -235,7 +255,10 @@ import Testing
             remoteFiles: failing, localFiles: local,
             uploader: DefaultUploadEngine(remoteFiles: remote, localFiles: local), rule: rule,
             photos: FakePhotos(), uploadIds: DiskUploadIdAccessor(file: ids.url.appending(path: "ids")), thumbnails: NoThumbnails(),
-            cache: DiskChecksumCacheAccessor(file: ids.url.appending(path: "checksums")), vaults: PlainVaults(files: local))
+            cache: DiskChecksumCacheAccessor(file: ids.url.appending(path: "checksums")), vaults: PlainVaults(files: local),
+            library: DefaultLibraryEngine(
+                accessTokens: FakeAccess(), accounts: TestLibrary.account(), remoteFiles: failing,
+                store: TestLibrary.store(), vaults: PlainVaults(files: local)))
         await #expect(throws: expected) { try await manager.download(Sample.remoteFile()) }
         #expect(failing.unmetered.value == [true] && folder.fileCount == 0)
     }
@@ -249,6 +272,9 @@ import Testing
 
 /// Loses the connection during a download, leaving Wi-Fi only holding transfers back or not.
 private final class FailingDownload: RemoteFileAccessor {
+    func changes(list: String?, after: Int64, on server: URL, accessToken: String) async throws -> FileChanges {
+        throw SanctuaryError.unreachable
+    }
     func folders(on server: URL, accessToken: String) async throws -> [String]? { nil }
     func deleteThumbnail(of id: UUID, on server: URL, accessToken: String) async throws {  }
     func uploadThumbnail(

@@ -18,6 +18,7 @@ struct ServerIntegrationTests {
     private let http = HTTPClient()
     private let local: DiskLocalFileAccessor
     private let account: DefaultAccountManager
+    private let library: DefaultLibraryEngine
     private let backup: DefaultBackupManager
     private let accessTokens: DefaultAccessTokenEngine
 
@@ -32,7 +33,11 @@ struct ServerIntegrationTests {
             accounts: accounts, servers: HTTPServerConnectionAccessor(http: http), providers: providers,
             page: KeycloakPage(), addresses: addresses,
             authorization: DefaultAuthorizationEngine(makeSha256: makeSha256), accessTokens: accessTokens,
-            keys: FakeKeys(), syncStates: DiskSyncStateAccessor(folder: folder.url.appending(path: "sync")), setup: FakeSetup())
+            keys: FakeKeys(), syncStates: DiskSyncStateAccessor(folder: folder.url.appending(path: "sync")), setup: FakeSetup(),
+            library: TestLibrary.store())
+        library = DefaultLibraryEngine(
+            accessTokens: accessTokens, accounts: accounts, remoteFiles: HTTPRemoteFileAccessor(http: http),
+            store: TestLibrary.store(), vaults: PlainVaults(files: local))
         backup = DefaultBackupManager(
             accessTokens: accessTokens, checksums: DefaultChecksumEngine(files: local, makeSha256: makeSha256),
             remoteFiles: HTTPRemoteFileAccessor(http: http), localFiles: local,
@@ -47,7 +52,8 @@ struct ServerIntegrationTests {
                 vaults: PlainVaults(files: local)),
             cache: DiskChecksumCacheAccessor(
                 file: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)),
-            vaults: PlainVaults(files: local))
+            vaults: PlainVaults(files: local),
+            library: library)
     }
 
     private func signIn() async throws { _ = try await account.signIn(to: testServer!) }
@@ -70,7 +76,7 @@ struct ServerIntegrationTests {
         let progress = Shared<[Double]>([])
 
         let stored = try await backup.upload(file) { fraction in progress.change { $0.append(fraction) } }
-        let listed = try #require(try await backup.files().first)
+        let listed = try #require(try await listed(library).first)
         let copy = try await backup.download(listed)
 
         #expect(listed == stored)
@@ -113,13 +119,13 @@ struct ServerIntegrationTests {
         // Again, which must not be an error.
         try await remote.delete(id: stored.id, from: server, accessToken: token)
 
-        #expect(try await !backup.files().contains { $0.id == stored.id })
+        #expect(try await !listed(library).contains { $0.id == stored.id })
         await #expect(throws: SanctuaryError.fileNotFound) { try await backup.download(stored) }
         let binned = try await deleted(remote, server, token).first { $0.id == stored.id }
         #expect(binned?.eraseAt != nil)
 
         try await remote.restore(id: stored.id, on: server, accessToken: token)
-        #expect(try await backup.files().contains { $0.id == stored.id })
+        #expect(try await listed(library).contains { $0.id == stored.id })
 
         try await remote.delete(id: stored.id, from: server, accessToken: token)
         try await remote.erase(id: stored.id, from: server, accessToken: token)
@@ -155,7 +161,7 @@ struct ServerIntegrationTests {
             at: file.url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try content.write(to: file.url)
         #expect(try await backup.upload(file) { _ in } == first)
-        #expect(try await backup.files().filter { $0.id == file.id }.count == 1)
+        #expect(try await listed(library).filter { $0.id == file.id }.count == 1)
     }
 
     @Test func upload_LargerThanTheServerAccepts_SaysSo() async throws {
@@ -180,7 +186,7 @@ struct ServerIntegrationTests {
             Account(
                 connection: old.connection,
                 tokens: Tokens(accessToken: "stale", refreshToken: old.tokens.refreshToken, expiresAt: .distantPast)))
-        _ = try await backup.files()
+        _ = try await listed(library)
         #expect(accounts.account.value!.tokens.accessToken != "stale")
         #expect(accounts.account.value!.tokens.expiresAt > Date())
     }
@@ -192,7 +198,7 @@ struct ServerIntegrationTests {
             Account(
                 connection: old.connection,
                 tokens: Tokens(accessToken: "nonsense", refreshToken: nil, expiresAt: .distantFuture)))
-        await #expect(throws: SanctuaryError.signInExpired) { try await backup.files() }
+        await #expect(throws: SanctuaryError.signInExpired) { try await listed(library) }
     }
 
     @Test func signOut_Always_EndsTheProvidersSignInToo() async throws {

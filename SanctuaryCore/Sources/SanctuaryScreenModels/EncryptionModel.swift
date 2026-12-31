@@ -44,6 +44,12 @@ public final class EncryptionModel {
     /// Counts the swaps the user cancelled, to tell apart what failed because of it.
     private var cancellations = 0
 
+    /// Whether the server has confirmed how the account stands. Nothing is sent until it has.
+    public private(set) var isChecked = false
+    /// Why the last check did not get through.
+    private var failure: SanctuaryError?
+    private var checking: Task<Void, Never>?
+
     private let encryption: any EncryptionManager
     private let changes: any KeyChangeManager
     private let pause: Duration
@@ -57,6 +63,12 @@ public final class EncryptionModel {
         self.changes = changes
         self.pause = pause
         self.onSignInExpired = onSignInExpired
+        // Someone who is set up gets the app at once. The server is asked meanwhile.
+        switch encryption.remembered() {
+        case .off: status = .off
+        case .on(let publicKey): status = .on(publicKey: publicKey)
+        case .undecided, .needsKey, nil: break
+        }
     }
 
     /// Whether the rest of the app can be used.
@@ -140,8 +152,42 @@ public final class EncryptionModel {
         openedBackup = nil
     }
 
+    /// Asks the server how the account stands. Those who ask while it is being asked share the answer.
     public func load() async {
-        await work { self.status = try await self.encryption.status() }
+        if let checking { return await checking.value }
+        let task = Task {
+            await check()
+            checking = nil
+        }
+        checking = task
+        await task.value
+    }
+
+    /// Returns once the server has confirmed that sending is right, asking it when it has not yet.
+    public func confirm() async throws {
+        if !isChecked || checking != nil { await load() }
+        guard isChecked else { throw failure ?? SanctuaryError.unreachable }
+        guard isReady else { throw SanctuaryError.encryptionNotSetUp }
+    }
+
+    private func check() async {
+        guard !isWorking else { return }
+        isChecked = false
+        failure = nil
+        let wasReady = isReady
+        await work {
+            do {
+                self.status = try await self.encryption.status()
+                self.isChecked = true
+            } catch {
+                self.failure = error as? SanctuaryError
+                // Out of reach is nothing to report to someone who is set up.
+                if wasReady, self.failure == .unreachable { return }
+                // An account that is no longer let in gets the screen that says so.
+                if [.accountPending, .accountDeclined, .accountRemoved].contains(self.failure) { self.status = nil }
+                throw error
+            }
+        }
     }
 
     public func turnOff() async {
@@ -182,7 +228,7 @@ public final class EncryptionModel {
     /// screen that asked for it goes away.
     public func follow() async {
         if let following { return await following.value }
-        guard isEncrypted else { return }
+        guard isEncrypted, isChecked else { return }
         let task = Task {
             await run()
             following = nil

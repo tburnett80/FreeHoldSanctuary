@@ -362,15 +362,16 @@ private final class FakeAccountKeys: AccountKeyAccessor {
         }
     }
 
-    @Test func status_ServerOutOfReach_KeepsWhatWasSettled() async throws {
+    @Test func status_ServerOutOfReach_IsNotSettled_ThoughWhatWasIsRemembered() async throws {
         server.answer.value = .failure(.unreachable)
-        await #expect(throws: SanctuaryError.unreachable) { try await manager.status() }
+        #expect(manager.remembered() == nil)
 
         try await manager.turnOff()
-        #expect(try await manager.status() == .off)
+        await #expect(throws: SanctuaryError.unreachable) { try await manager.status() }
+        #expect(manager.remembered() == .off)
 
         try keys.save(.on(publicKey: "age1gone"), for: Sample.server)
-        #expect(try await manager.status() == .needsKey)
+        #expect(manager.remembered() == .needsKey)
     }
 }
 

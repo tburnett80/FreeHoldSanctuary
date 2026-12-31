@@ -53,7 +53,10 @@ struct EncryptionIntegrationTests {
             uploader: DefaultUploadEngine(remoteFiles: remote, localFiles: files), rule: FakeRule(),
             photos: FakePhotos(), uploadIds: DiskUploadIdAccessor(file: state.url.appending(path: "ids")),
             thumbnails: NoThumbnails(), cache: DiskChecksumCacheAccessor(file: state.url.appending(path: "sums")),
-            vaults: vaults)
+            vaults: vaults,
+            library: DefaultLibraryEngine(
+                accessTokens: accessTokens, accounts: accounts, remoteFiles: remote,
+                store: TestLibrary.store(state.url.appending(path: "library")), vaults: vaults))
     }
 
     private func signIn(_ user: String) async throws {
@@ -63,7 +66,8 @@ struct EncryptionIntegrationTests {
             addresses: DefaultServerAddressEngine(allowsLocalHTTP: true),
             authorization: DefaultAuthorizationEngine(makeSha256: { CryptoKitSha256() }),
             accessTokens: accessTokens, keys: keys,
-            syncStates: DiskSyncStateAccessor(folder: state.url), setup: FakeSetup())
+            syncStates: DiskSyncStateAccessor(folder: state.url), setup: FakeSetup(),
+            library: TestLibrary.store())
         _ = try await account.signIn(to: testServer!)
     }
 
@@ -112,7 +116,8 @@ struct ApprovalIntegrationTests {
             authorization: DefaultAuthorizationEngine(makeSha256: { CryptoKitSha256() }),
             accessTokens: accessTokens, keys: keys,
             syncStates: DiskSyncStateAccessor(
-                folder: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)), setup: FakeSetup())
+                folder: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)), setup: FakeSetup(),
+            library: TestLibrary.store())
         _ = try await account.signIn(to: testServer!)
         let encryption = DefaultEncryptionManager(
             accessTokens: accessTokens, accountKeys: HTTPAccountKeyAccessor(http: http),

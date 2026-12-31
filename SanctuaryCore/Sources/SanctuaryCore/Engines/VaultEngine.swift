@@ -69,6 +69,8 @@ public struct Vault: Sendable {
 
     private let identity: AgeIdentity?
     private let previous: AgeIdentity?
+    /// The keys held, each with its public key.
+    private let holders: [(identity: AgeIdentity, publicKey: String)]
     private let crypto: any CryptoPrimitives
     private let files: any LocalFileAccessor
     private let makeSha256: MakeSha256
@@ -80,6 +82,10 @@ public struct Vault: Sendable {
     ) {
         self.identity = identity
         self.previous = previous
+        // Worked out once, as reading a long list of files needs it for each.
+        holders = [identity, previous].compactMap { $0 }.compactMap { held in
+            (try? held.recipient(crypto).text).map { (held, $0) }
+        }
         self.crypto = crypto
         self.files = files
         self.makeSha256 = makeSha256
@@ -291,7 +297,7 @@ public struct Vault: Sendable {
     /// The private key that opens what is marked with `publicKey`. Nil marks nothing, so the current one is used.
     private func holder(of publicKey: String?) -> AgeIdentity? {
         guard let publicKey else { return identity }
-        return [identity, previous].compactMap { $0 }.first { (try? $0.recipient(crypto).text) == publicKey }
+        return holders.first { $0.publicKey == publicKey }?.identity
     }
 
     func thumbnailCode(of id: UUID, payloadSha256: Data, _ identity: AgeIdentity) -> String {

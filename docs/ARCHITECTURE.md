@@ -40,7 +40,7 @@ A new sign-in is walked through Setup: connecting (step 1), encryption (step 2, 
 
 ## Encryption
 
-Settled once per account, right after signing in, and nothing is sent before it is (`EncryptionManager`). The server holds the public key only. A device that lacks the private key asks for it, and takes it only when it gives the server's public key. An account that has files and no key stays unencrypted until the user turns encryption on in Settings, and one this device encrypts is never sent to in the clear, whatever the server says.
+Settled once per account, right after signing in, and nothing is sent before it is (`EncryptionManager`). Later starts open the app at once from what was settled, and ask the server meanwhile. Nothing is sent until it has answered, at each start and each return to the app (`EncryptionModel.confirm`). The server holds the public key only. A device that lacks the private key asks for it, and takes it only when it gives the server's public key. An account that has files and no key stays unencrypted until the user turns encryption on in Settings, and one this device encrypts is never sent to in the clear, whatever the server says.
 
 `AgeFormat` writes and reads the `age` v1 format with X25519 keys, in pieces of 64 KB, on Apple's CryptoKit. `Vault` is what the Managers use:
 
@@ -136,6 +136,20 @@ The phone makes a small picture of each item it holds, keeps it, and gives it to
 
 For an item that is not on the device, such as after a reinstall, the Library loads the server's picture and keeps it. "Wi-Fi only" holds for these too, so on mobile data such items show their name. Servers before 0.2.3 keep no pictures.
 
+## The list of files on the device
+
+The app keeps the server's list of files and asks only for what changed (`GET /api/v1/files/changes`, `LibraryEngine`). Each file on the server has a change number; the app sends the number it is up to and gets what was added, changed, deleted or erased since. The Library, backup, restore, "+" and "Remove from iPhone" all work from this list. A server without it has to be updated first.
+
+The first time, the whole list is read, 500 files at a time, and the Library shows months as they arrive. An interrupted read carries on where it was written last. Changes are written every ten pages, months first and the index last, so reading the same change twice does no harm. The list is read again from the start when the server answers `list_reset` (its database was rebuilt), when the count of files it holds differs from the server's, or when it cannot be read. A backup woken by iOS waits until the first read has finished with the app in front.
+
+It is kept in `LibraryStoreAccessor` as an index (counts and folders for each month) and two files for each month: a full one for the Library, and a short one without names and keys for comparing with the device. Encrypted details are read once, as they arrive. Each file is encrypted (ChaCha20-Poly1305) with a key of its own in the Keychain, is left out of iCloud and computer backups, and is removed on signing out.
+
+Opening the Library reads only the index and the open months. The month of today is open the first time, or else the newest; other months are read when opened and let go when closed, unless something in them is selected. The app remembers which months are open and which years are closed. Until the server has answered, the list shows its date and nothing that changes or fetches a file is offered.
+
+## Thumbnails kept on the device
+
+They are kept in a folder for each month. Past 10,000 pictures or 500 MB, whole months are removed, the one shown longest ago first, until half of that is left (`ThumbnailCapEngine`). Open months stay. A month that is too large by itself keeps its most recently shown pictures once it is closed. A removed picture comes from the device or the server again when it is next shown, under "Wi-Fi only" as before.
+
 ## Folders
 
 From server 0.2.4 on, "+" asks where a new item goes: by month, a folder of the user's that already holds files, or a new one (`FreeHold-Folder`). The server decides which names it accepts. Content the server already has is not sent and not moved, and the app says where it is. Automatic backup never names a folder.
@@ -158,7 +172,7 @@ The file goes to a temporary folder and its size and SHA-256 are compared with t
 
 Every backup switch is in Settings: photos, videos, "Wi-Fi only", contacts and calendar. Setup's last step shows the same ones.
 
-"Wi-Fi only" covers every transfer of a photo or video (`NetworkRuleEngine`): requests are refused mobile data and hotspots, "+" waits for Wi-Fi, and restoring or saving a copy says why it cannot. Signing in, listing and deleting work on any connection.
+"Wi-Fi only" covers every transfer of a photo or video (`NetworkRuleEngine`): requests are refused mobile data and hotspots, also on 5G that iOS does not count as expensive, nothing is tried with no connection, "+" waits for Wi-Fi, and restoring or saving a copy says why it cannot. Signing in, listing and deleting work on any connection.
 
 "+" sends only originals from Photos (automatic backup adds the edited versions), with their names and dates, as automatic backup does. The picker is used for the item's ID alone, because the copy it gives can be re-saved. When the app may not see the item, the user is asked to add it to the allowed photos, and nothing is uploaded without that.
 

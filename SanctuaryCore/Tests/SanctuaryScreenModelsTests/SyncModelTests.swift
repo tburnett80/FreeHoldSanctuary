@@ -51,6 +51,16 @@ private final class FakeSync: SyncManager, @unchecked Sendable {
 @Suite struct SyncModelTests {
     private let manager = FakeSync()
 
+    @Test func sync_ServerNotYetAsked_SendsNothing() async {
+        let model = SyncModel(
+            kind: .contacts, manager: manager, confirm: { throw SanctuaryError.unreachable }, onSignInExpired: {})
+        await model.loadDeleted()
+        await model.restore(model.deleted[0])
+        await model.prepare()
+        await model.turnOn()
+        #expect(manager.calls.isEmpty && !model.isOn && model.message != nil)
+    }
+
     private func model(expired: @escaping @MainActor () -> Void = {}) -> SyncModel {
         SyncModel(kind: .contacts, manager: manager, onSignInExpired: expired)
     }

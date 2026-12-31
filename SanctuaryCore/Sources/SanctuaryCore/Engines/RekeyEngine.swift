@@ -168,6 +168,14 @@ public struct DefaultRekeyEngine: RekeyEngine {
 
 /// The server sends up to seven decimals, which the system parser does not accept. Whole seconds are enough.
 enum ServerDate {
+    /// Such as "2026-12", where the device is now.
+    static func month(of date: Date?) -> String? {
+        date.map { date in
+            let parts = Calendar(identifier: .gregorian).dateComponents([.year, .month], from: date)
+            return String(format: "%04d-%02d", parts.year ?? 0, parts.month ?? 0)
+        }
+    }
+
     static func parse(_ text: String) -> Date? {
         try? Date(text.replacingOccurrences(of: #"\.\d+"#, with: "", options: .regularExpression), strategy: .iso8601)
     }

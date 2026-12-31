@@ -32,6 +32,8 @@ public final class PhotoBackupModel {
     public private(set) var connection: Connection?
 
     private let network: any NetworkAccessor
+    /// Returns once it is known that sending is right.
+    private let confirm: @MainActor () async throws -> Void
     private let retryAfter: Duration
     private var retrying: Task<Void, Never>?
     private let backup: any PhotoBackupManager
@@ -46,8 +48,11 @@ public final class PhotoBackupModel {
     public init(
         backup: any PhotoBackupManager, photos: any PhotoLibraryAccessor, settings: any BackupSettingsAccessor,
         network: any NetworkAccessor, retryAfter: Duration = .seconds(60),
-        now: @escaping @Sendable () -> Date = { Date() }, onSignInExpired: @escaping @MainActor () -> Void
+        now: @escaping @Sendable () -> Date = { Date() },
+        confirm: @escaping @MainActor () async throws -> Void = {},
+        onSignInExpired: @escaping @MainActor () -> Void
     ) {
+        self.confirm = confirm
         self.network = network
         self.retryAfter = retryAfter
         self.backup = backup
@@ -71,7 +76,7 @@ public final class PhotoBackupModel {
     public var isOffline: Bool { connection == Connection.none }
 
     /// Whether "Wi-Fi only" is keeping files from being sent just now.
-    public var isHeldBack: Bool { settings.wifiOnly && connection == .metered }
+    public var isHeldBack: Bool { settings.wifiOnly && (connection == .metered || connection == Connection.none) }
 
     /// Follows the connection, and carries on when it can be used again. Returns when the screen that asked for it
     /// stops.
@@ -177,8 +182,9 @@ public final class PhotoBackupModel {
         let current = generation
         // One stream, so what the run says arrives in the order it was said.
         let (events, send) = AsyncStream.makeStream(of: BackupEvent.self)
-        let working = Task { [settings, backup] in
+        let working = Task { [settings, backup, confirm] in
             defer { send.finish() }
+            try await confirm()
             return try await backup.run(settings, retryRefused: retryRefused) { send.yield($0) }
         }
         run = Task {
@@ -191,6 +197,11 @@ public final class PhotoBackupModel {
                     end(current, outcome == .finished ? .upToDate : .waitingForWiFi)
                 } catch {
                     guard current == generation else { return }
+                    // Not getting through without Wi-Fi is waiting for it, not a server that is down.
+                    if error as? SanctuaryError == .unreachable, isHeldBack {
+                        end(current, .waitingForWiFi)
+                        return
+                    }
                     end(current, .stopped)
                     if error as? SanctuaryError == .signInExpired {
                         onSignInExpired()

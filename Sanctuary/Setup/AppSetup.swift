@@ -19,9 +19,11 @@ final class AppSetup {
     private let encryption: any EncryptionManager
     private let keyChanges: any KeyChangeManager
     private let syncs: [SyncKind: any SyncManager]
+    private let library: any LibraryManager
     private let usage: any UsageManager
     private let uploads: BackgroundUploads
     private var backupModel: PhotoBackupModel?
+    private var encryptionModel: EncryptionModel?
 
     static let uploadSession = "io.github.tburnett80.FreeHoldSanctuary.uploads"
     static let refreshTask = "io.github.tburnett80.FreeHoldSanctuary.refresh"
@@ -65,6 +67,11 @@ final class AppSetup {
 
         usage = DefaultUsageManager(accessTokens: accessTokens, remote: HTTPRemoteAccountAccessor(http: http))
 
+        // The list an earlier version kept in one unencrypted file.
+        try? FileManager.default.removeItem(at: URL.applicationSupportDirectory.appending(path: "backup/library"))
+        let libraryStore = DiskLibraryStoreAccessor(
+            folder: URL.applicationSupportDirectory.appending(path: "backup/months"), crypto: crypto,
+            key: { try keys.listKey() })
         app = AppModel(
             accounts: DefaultAccountManager(
                 accounts: accounts,
@@ -76,13 +83,18 @@ final class AppSetup {
                 accessTokens: accessTokens,
                 keys: keys,
                 syncStates: syncStates,
-                setup: UserDefaultsSetupAccessor()))
+                setup: UserDefaultsSetupAccessor(),
+                library: libraryStore))
         let checksums = DefaultChecksumEngine(files: Self.localFiles, makeSha256: makeSha256)
         let remoteFiles = HTTPRemoteFileAccessor(http: HTTPClient(background: uploads))
         encryption = DefaultEncryptionManager(
             accessTokens: accessTokens, accountKeys: HTTPAccountKeyAccessor(http: http), remoteFiles: remoteFiles,
             accounts: accounts, keys: keys, crypto: crypto,
             backups: DefaultKeyBackupEngine(crypto: crypto))
+        let libraryEngine = DefaultLibraryEngine(
+            accessTokens: accessTokens, accounts: accounts, remoteFiles: remoteFiles, store: libraryStore,
+            vaults: vaults)
+        library = DefaultLibraryManager(library: libraryEngine)
         let cache = DiskChecksumCacheAccessor(
             file: URL.applicationSupportDirectory.appending(path: "backup/checksums"))
         let thumbnails = DiskThumbnailCacheAccessor(
@@ -101,7 +113,8 @@ final class AppSetup {
         backup = DefaultBackupManager(
             accessTokens: accessTokens, checksums: checksums, remoteFiles: remoteFiles, localFiles: Self.localFiles,
             uploader: uploader, rule: rule,
-            photos: photos, uploadIds: uploadIds, thumbnails: sharer, cache: cache, vaults: vaults)
+            photos: photos, uploadIds: uploadIds, thumbnails: sharer, cache: cache, vaults: vaults,
+            library: libraryEngine)
         photoBackup = DefaultPhotoBackupManager(
             accessTokens: accessTokens, checksums: checksums, remoteFiles: remoteFiles, localFiles: Self.localFiles,
             photos: photos, cache: cache,
@@ -111,13 +124,13 @@ final class AppSetup {
                 file: URL.applicationSupportDirectory.appending(path: "backup/refused")),
             thumbnails: thumbnails, network: network, retries: retries,
             uploader: uploader,
-            uploadIds: uploadIds, sharer: sharer, vaults: vaults)
+            uploadIds: uploadIds, sharer: sharer, vaults: vaults, library: libraryEngine)
         restores = DefaultPhotoRestoreManager(
             accessTokens: accessTokens, checksums: checksums, remoteFiles: remoteFiles, localFiles: Self.localFiles,
             photos: photos, cache: cache, retries: retries, rule: rule, vaults: vaults)
         device = DefaultPhotoDeviceManager(
             accessTokens: accessTokens, checksums: checksums, remoteFiles: remoteFiles, localFiles: Self.localFiles,
-            photos: photos, cache: cache, thumbnails: thumbnails, rule: rule, vaults: vaults)
+            photos: photos, cache: cache, thumbnails: thumbnails, rule: rule, vaults: vaults, library: libraryEngine)
     }
 
     func makeUsageModel() -> UsageModel {
@@ -125,11 +138,19 @@ final class AppSetup {
     }
 
     func makeSyncModel(_ kind: SyncKind) -> SyncModel {
-        SyncModel(kind: kind, manager: syncs[kind]!) { [app] in app.signInExpired() }
+        SyncModel(kind: kind, manager: syncs[kind]!, confirm: confirmSending) { [app] in app.signInExpired() }
     }
 
+    /// One for the app, so that everything that sends waits for the same check.
     func makeEncryptionModel() -> EncryptionModel {
-        EncryptionModel(encryption: encryption, changes: keyChanges) { [app] in app.signInExpired() }
+        if let encryptionModel { return encryptionModel }
+        let model = EncryptionModel(encryption: encryption, changes: keyChanges) { [app] in app.signInExpired() }
+        encryptionModel = model
+        return model
+    }
+
+    private func confirmSending() async throws {
+        try await makeEncryptionModel().confirm()
     }
 
     /// One for the app, so that a run iOS woke it for and the one on screen are the same run.
@@ -137,15 +158,16 @@ final class AppSetup {
         if let backupModel { return backupModel }
         let model = PhotoBackupModel(
             backup: photoBackup, photos: photos, settings: UserDefaultsBackupSettingsAccessor(),
-            network: PathNetworkAccessor()
+            network: PathNetworkAccessor(), confirm: confirmSending
         ) { [app] in app.signInExpired() }
         backupModel = model
         return model
     }
 
-    /// The next account starts with a model of its own.
-    func forgetBackupModel() {
+    /// The next account starts with models of its own.
+    func forgetAccountModels() {
         backupModel = nil
+        encryptionModel = nil
     }
 
     /// Backs up what is new while the app is not in front.
@@ -155,7 +177,9 @@ final class AppSetup {
         let encryption = makeEncryptionModel()
         // Another device may have changed things since, so this is settled before anything is sent.
         await encryption.load()
-        guard encryption.isReady else { return }
+        guard encryption.isReady, encryption.isChecked else { return }
+        // The first reading of the whole list is long, and is left for when the app is in front.
+        guard await library.hasWholeList() else { return }
         await makeBackupModel().runWhileAway()
     }
 
@@ -178,11 +202,12 @@ final class AppSetup {
 
     func makeLibraryModel() -> PhotoLibraryModel {
         PhotoLibraryModel(
-            files: backup, restores: restores, backup: photoBackup, device: device, photos: photos
+            library: library, restores: restores, backup: photoBackup, device: device, photos: photos,
+            folding: UserDefaultsLibraryFoldingAccessor()
         ) { [app] in app.signInExpired() }
     }
 
     func makeTransferModel() -> TransferModel {
-        TransferModel(backup: backup, photos: photos) { [app] in app.signInExpired() }
+        TransferModel(backup: backup, photos: photos, confirm: confirmSending) { [app] in app.signInExpired() }
     }
 }

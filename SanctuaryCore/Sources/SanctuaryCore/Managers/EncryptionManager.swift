@@ -19,6 +19,8 @@ public struct NewKey: Equatable, Sendable {
 public protocol EncryptionManager: Sendable {
     /// Works out where the account stands. Nothing is sent before this has settled on `on` or `off`.
     func status() async throws -> EncryptionStatus
+    /// What was settled before, without asking the server. Good enough to show the app, not to send anything.
+    func remembered() -> EncryptionStatus?
     func turnOff() async throws
     func newKey() throws -> NewKey
     /// Takes the user's backup of the private key of an account that is already encrypted.
@@ -59,15 +61,8 @@ public struct DefaultEncryptionManager: EncryptionManager {
     public func status() async throws -> EncryptionStatus {
         let server = try server()
         let choice = try keys.choice(for: server)
-        let answer: ServerKey
-        let access: Access
-        do {
-            access = try await accessTokens.access()
-            answer = try await accountKeys.publicKey(on: access.server, accessToken: access.accessToken)
-        } catch SanctuaryError.unreachable where choice != nil {
-            // What was settled before still holds.
-            return try settled(choice!)
-        }
+        let access = try await accessTokens.access()
+        let answer = try await accountKeys.publicKey(on: access.server, accessToken: access.accessToken)
 
         switch answer {
         case .key(let publicKey):
@@ -102,6 +97,11 @@ public struct DefaultEncryptionManager: EncryptionManager {
             try keys.save(.off, for: server)
             return .off
         }
+    }
+
+    public func remembered() -> EncryptionStatus? {
+        guard let server = try? server(), let choice = try? keys.choice(for: server) else { return nil }
+        return try? settled(choice)
     }
 
     public func turnOff() async throws {

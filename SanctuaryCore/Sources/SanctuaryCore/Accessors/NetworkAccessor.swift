@@ -1,6 +1,6 @@
 /// The device's connection.
 public protocol NetworkAccessor: Sendable {
-    /// Whether sending may cost money, as over mobile data or a personal hotspot.
+    /// Whether "Wi-Fi only" has to hold back: on mobile data, on a personal hotspot, or with no connection.
     func isExpensive() async -> Bool
     /// The connection now, and again each time it changes.
     func updates() -> AsyncStream<Connection>
@@ -8,7 +8,7 @@ public protocol NetworkAccessor: Sendable {
 
 public enum Connection: Equatable, Sendable {
     case none
-    /// Sending may cost money.
+    /// Mobile data or a personal hotspot.
     case metered
     case unmetered
 }

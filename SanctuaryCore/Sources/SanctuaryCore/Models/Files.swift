@@ -1,7 +1,7 @@
 import Foundation
 
 /// A file stored on the server.
-public struct RemoteFile: Identifiable, Equatable, Sendable {
+public struct RemoteFile: Codable, Identifiable, Equatable, Sendable {
     public let id: UUID
     public var name: String
     public var contentType: String
@@ -15,6 +15,8 @@ public struct RemoteFile: Identifiable, Equatable, Sendable {
     public let groupID: UUID?
     /// When the server erases the file for good. Nil unless it is in Recently deleted.
     public let eraseAt: Date?
+    /// When it was moved to Recently deleted, as the list of changes says. Nil otherwise.
+    public var deletedAt: Date?
     /// Nil from a server that cannot keep thumbnails.
     public var hasThumbnail: Bool?
     /// The folder it is in on the server, such as "2026/12" or "Family/Scans". Nil from a server that does not say.

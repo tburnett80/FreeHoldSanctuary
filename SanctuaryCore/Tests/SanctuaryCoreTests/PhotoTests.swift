@@ -97,6 +97,18 @@ final class FakeServer: RemoteFileAccessor {
     let picturesAsked = Shared<[Bool]>([])
     let picturesSent = Shared<[Bool]>([])
     let folderList = Shared<[String]?>(nil)
+    let log = ChangeLog()
+
+    func changes(list: String?, after: Int64, on server: URL, accessToken: String) async throws -> FileChanges {
+        // As the server lists them now.
+        var live: [RemoteFile] = []
+        for var file in stored.value.map(\.file) {
+            if keepsThumbnails.value { file.hasThumbnail = pictures.value[file.id] != nil }
+            live.append(file)
+        }
+        let deleted = try await listDeleted(after: nil, on: server, accessToken: accessToken).files
+        return try log.changes(live: live, deleted: deleted, list: list, after: after)
+    }
 
     func folders(on server: URL, accessToken: String) async throws -> [String]? { folderList.value }
 
@@ -248,13 +260,18 @@ struct PhotoWorld {
         DiskThumbnailCacheAccessor(folder: root.appending(path: "state/thumbnails"))
     }
     let rule = FakeRule()
+    var library: DefaultLibraryEngine {
+        DefaultLibraryEngine(
+            accessTokens: FakeTokens(), accounts: TestLibrary.account(), remoteFiles: server,
+            store: TestLibrary.store(root.appending(path: "state/library")), vaults: vaults)
+    }
     /// The waits asked for, none of which is really waited.
     let slept = Shared<[Duration]>([])
     var retries: DefaultRetryEngine { DefaultRetryEngine { [slept] wait in slept.change { $0.append(wait) } } }
     var device: DefaultPhotoDeviceManager {
         DefaultPhotoDeviceManager(
             accessTokens: FakeTokens(), checksums: checksums, remoteFiles: server, localFiles: files,
-            photos: photos, cache: cache, thumbnails: thumbnails, rule: rule, vaults: vaults)
+            photos: photos, cache: cache, thumbnails: thumbnails, rule: rule, vaults: vaults, library: library)
     }
     var sharer: DefaultThumbnailEngine {
         DefaultThumbnailEngine(
@@ -269,7 +286,7 @@ struct PhotoWorld {
             accessTokens: FakeTokens(), checksums: checksums, remoteFiles: server, localFiles: files,
             photos: photos, cache: cache, excluded: excluded, refused: refused, thumbnails: thumbnails, network: network,
             retries: retries, uploader: DefaultUploadEngine(remoteFiles: server, localFiles: files),
-            uploadIds: uploadIds, sharer: sharer, vaults: vaults)
+            uploadIds: uploadIds, sharer: sharer, vaults: vaults, library: library)
     }
 
     /// What "+" goes through.
@@ -277,7 +294,8 @@ struct PhotoWorld {
         DefaultBackupManager(
             accessTokens: FakeTokens(), checksums: checksums, remoteFiles: server, localFiles: files,
             uploader: DefaultUploadEngine(remoteFiles: server, localFiles: files), rule: rule,
-            photos: photos, uploadIds: uploadIds, thumbnails: sharer, cache: cache, vaults: vaults)
+            photos: photos, uploadIds: uploadIds, thumbnails: sharer, cache: cache, vaults: vaults,
+            library: library)
     }
 
     var restores: DefaultPhotoRestoreManager {
@@ -1445,7 +1463,7 @@ private struct FullDisk: LocalFileAccessor {
         let file = Sample.remoteFile()
         var stored = file
         stored.hasThumbnail = has
-        world.thumbnails.save(Data("p".utf8), for: FileChecksum(sizeBytes: file.sizeBytes, sha256: file.sha256))
+        world.thumbnails.save(Data("p".utf8), for: FileChecksum(sizeBytes: file.sizeBytes, sha256: file.sha256), month: nil)
         let access = Access(server: Sample.server, accessToken: "a")
         #expect(await world.sharer.share(stored, ofItem: nil, to: access, unmeteredOnly: false))
         #expect(pictures.count == sent)
@@ -1456,7 +1474,7 @@ private struct FullDisk: LocalFileAccessor {
         var file = Sample.remoteFile()
         file.hasThumbnail = false
         if let picture {
-            world.thumbnails.save(picture, for: FileChecksum(sizeBytes: file.sizeBytes, sha256: file.sha256))
+            world.thumbnails.save(picture, for: FileChecksum(sizeBytes: file.sizeBytes, sha256: file.sha256), month: nil)
         }
         let access = Access(server: Sample.server, accessToken: "a")
         #expect(await world.sharer.share(file, ofItem: nil, to: access, unmeteredOnly: false))
