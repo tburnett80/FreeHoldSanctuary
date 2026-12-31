@@ -31,6 +31,15 @@ public struct DiskLocalFileAccessor: LocalFileAccessor {
     }
 
     public func copy(_ url: URL, from offset: Int64, to destination: URL) throws {
+        #if canImport(Darwin)
+        // A file picked in Files belongs to another app, and can be read only while this is held.
+        let isScoped = url.startAccessingSecurityScopedResource()
+        defer {
+            if isScoped {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+        #endif
         let source = try onDevice { try FileHandle(forReadingFrom: url) }
         defer { try? source.close() }
         try onDevice {

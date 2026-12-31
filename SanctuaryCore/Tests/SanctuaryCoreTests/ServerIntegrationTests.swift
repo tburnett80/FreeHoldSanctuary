@@ -49,7 +49,7 @@ struct ServerIntegrationTests {
                 cache: DiskThumbnailCacheAccessor(
                     folder: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)),
                 photos: FakePhotos(), remoteFiles: HTTPRemoteFileAccessor(http: http), makeSha256: makeSha256,
-                vaults: PlainVaults(files: local)),
+                vaults: PlainVaults(files: local), documents: FakeDocuments()),
             cache: DiskChecksumCacheAccessor(
                 file: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)),
             vaults: PlainVaults(files: local),

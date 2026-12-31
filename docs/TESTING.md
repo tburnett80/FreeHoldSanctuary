@@ -65,7 +65,7 @@ Check these by hand after changing the app target. For sync, with made-up contac
 11. With thousands of items, scroll the Backup lists and the Library, and jump to an old month.
 12. **With throwaway photos only**, remove a selection from the device. Refuse once at iOS's question. Include an edited photo: it must come back looking edited, and "Revert" in Photos must give the original. Then restore what was removed. With iCloud Photos on, removing deletes from iCloud too.
 13. With a server that can continue uploads, back up a large video, turn Wi-Fi off half way, turn it on again and choose Try again: progress carries on from about where it was. Repeat, closing the app instead.
-14. In Library, back up one photo with "+", find it under the month it was taken, then use "Save or share a copy" on a Live Photo. In Settings, check the server and name, change "Wi-Fi only", and sign out.
+14. In Library, upload one photo with "+", renamed and into a new folder, then one file from Files. A PDF from Files shows its first page in the Library. Upload the file again, changed, under the same name: it asks, and "Replace" leaves the old one in Recently deleted while "Keep both" numbers the new one. Use "Save or share a copy" on a Live Photo. In Settings, check the server and name, change "Wi-Fi only", and sign out.
 15. With "Wi-Fi only" on and Wi-Fi off, try "+", Restore and "Save or share a copy": "+" waits and goes on when Wi-Fi returns, and the others say why.
 16. Sign in on a new installation: Setup counts three steps, and closing the app returns to the step left. Sign out and in again: Setup again.
 17. Back up a photo, edit it in Photos, back up, revert it and back up: the Library shows the original, and the edit is in Recently deleted.

@@ -10,6 +10,8 @@ struct LibraryView: View {
     @Bindable var model: PhotoLibraryModel
     @Bindable var transfers: TransferModel
     @State private var picked: PhotosPickerItem?
+    @State private var picksPhoto = false
+    @State private var picksFile = false
     @State private var deleting: BackedUpItem?
     @State private var asksToRestoreMissing = false
 
@@ -18,11 +20,23 @@ struct LibraryView: View {
     var body: some View {
         screen
             .task { await model.load() }
+            // Only the item's ID is used, which the picker gives for the shared library.
+            .photosPicker(
+                isPresented: $picksPhoto, selection: $picked, matching: .any(of: [.images, .videos]),
+                photoLibrary: .shared()
+            )
+            .fileImporter(isPresented: $picksFile, allowedContentTypes: [.item]) { result in
+                guard case .success(let url) = result else { return }
+                Task {
+                    await transfers.uploadFile(at: url, openFolder: model.folder)
+                    await reloadAfterUpload()
+                }
+            }
             .onChange(of: picked) { _, item in
                 guard let item else { return }
                 picked = nil
                 Task {
-                    await transfers.uploadPicked(libraryID: item.itemIdentifier)
+                    await transfers.uploadPicked(libraryID: item.itemIdentifier, openFolder: model.folder)
                     await reloadAfterUpload()
                 }
             }
@@ -39,6 +53,7 @@ struct LibraryView: View {
             .background { removalAlert }
             .background { accessAlert }
             .background { folderSheet }
+            .background { takenNameAlert }
     }
 
     private var screen: some View {
@@ -112,9 +127,9 @@ struct LibraryView: View {
             jump(proxy)
         }
         ToolbarItem(placement: .topBarTrailing) {
-            // Only the item's ID is used, which the picker gives for the shared library.
-            PhotosPicker(selection: $picked, matching: .any(of: [.images, .videos]), photoLibrary: .shared()) {
-                Label("Back up one photo or video", systemImage: "plus")
+            Menu("Upload a file", systemImage: "plus") {
+                Button("Photo or video", systemImage: "photo") { picksPhoto = true }
+                Button("File", systemImage: "doc") { picksFile = true }
             }
             .disabled(!transfers.canUpload)
         }
@@ -124,7 +139,7 @@ struct LibraryView: View {
                     Picker("Folders", systemImage: "folder", selection: $model.folder) {
                         Text("Everything").tag(String?.none)
                         ForEach(model.folders, id: \.self) { folder in
-                            Text(folder).tag(String?.some(folder))
+                            Text(Folders.title(of: folder)).tag(String?.some(folder))
                         }
                     }
                     .pickerStyle(.menu)
@@ -148,15 +163,41 @@ struct LibraryView: View {
         Color.clear
             .sheet(isPresented: asksForFolder) {
                 if let choice = transfers.choice {
-                    FolderChoiceView(choice: choice) { folder in
+                    FolderChoiceView(choice: choice) { name, folder in
                         Task {
-                            await transfers.sendPicked(to: folder)
+                            await transfers.sendPicked(as: name, to: folder)
                             await reloadAfterUpload()
                         }
                     } cancel: {
                         transfers.cancelChoice()
                     }
                 }
+            }
+    }
+
+    private var takenNameAlert: some View {
+        Color.clear
+            .alert(
+                "That name is taken", isPresented: asksAboutName, presenting: transfers.takenName
+            ) { _ in
+                Button("Replace") {
+                    Task {
+                        await transfers.replace()
+                        await reloadAfterUpload()
+                    }
+                }
+                Button("Keep both") {
+                    Task {
+                        await transfers.keepBoth()
+                        await reloadAfterUpload()
+                    }
+                }
+                Button("Cancel", role: .cancel) { transfers.cancelTakenName() }
+            } message: { taken in
+                Text(
+                    "\(taken.folder == Folders.top ? "The top of the Library" : taken.folder) already has "
+                        + "\(taken.name). Replace moves the old one to Recently deleted. Keep both names the new one "
+                        + "\(taken.keepBoth).")
             }
     }
 
@@ -227,7 +268,7 @@ struct LibraryView: View {
     @ViewBuilder private var shownFolder: some View {
         if let folder = model.folder {
             HStack {
-                Label(folder, systemImage: "folder").lineLimit(1).truncationMode(.head)
+                Label(Folders.title(of: folder), systemImage: "folder").lineLimit(1).truncationMode(.head)
                 Spacer()
                 Button("Show all") { model.folder = nil }
             }
@@ -414,7 +455,7 @@ struct LibraryView: View {
             EmptyView()
         case .preparing:
             ProgressView("Preparing…")
-        case .choosingFolder:
+        case .choosingFolder, .nameTaken:
             EmptyView()
         case .waitingForWiFi(let file):
             Text("\(file.name) is waiting for Wi-Fi. Keep the app open, or turn off Wi-Fi only in Settings.")
@@ -457,7 +498,7 @@ struct LibraryView: View {
             } else if model.isCurrent {
                 ContentUnavailableView(
                     "Nothing backed up yet", systemImage: "photo.on.rectangle",
-                    description: Text("Turn on backup, or tap + to back up one photo or video."))
+                    description: Text("Turn on backup, or tap + to upload a file."))
             } else {
                 ContentUnavailableView(
                     "The Library could not be loaded", systemImage: "exclamationmark.icloud",
@@ -524,6 +565,11 @@ struct LibraryView: View {
         Binding(get: { transfers.choice != nil }, set: { if !$0 { transfers.cancelChoice() } })
     }
 
+    private var asksAboutName: Binding<Bool> {
+        // Every button answers it, so closing it changes nothing by itself.
+        Binding(get: { transfers.takenName != nil }, set: { _ in })
+    }
+
     private var asksForAccess: Binding<Bool> {
         Binding(get: { transfers.needsAccess != nil }, set: { if !$0 { transfers.needsAccess = nil } })
     }
@@ -548,12 +594,13 @@ private struct ItemCell: View {
     var body: some View {
         Color(.secondarySystemFill)
             .aspectRatio(1, contentMode: .fit)
-            .overlay {
+            // A page is known by its top, a photo by its middle.
+            .overlay(alignment: picture != nil && !item.isMedia ? .top : .center) {
                 if let picture {
                     Image(uiImage: picture).resizable().scaledToFill()
                 } else {
                     VStack(spacing: 4) {
-                        Image(systemName: isVideo ? "video" : "photo").font(.title2)
+                        Image(systemName: isVideo ? "video" : item.isMedia ? "photo" : "doc").font(.title2)
                         Text(name).font(.caption2).lineLimit(2)
                     }
                     .foregroundStyle(.secondary)
@@ -564,6 +611,9 @@ private struct ItemCell: View {
             .overlay(alignment: .bottomLeading) {
                 if isVideo {
                     badge("video.fill")
+                } else if !item.isMedia && picture != nil {
+                    // A page looks like a photo of one, so it is marked.
+                    badge("doc.fill", .gray)
                 }
             }
             .overlay(alignment: .topTrailing) {
@@ -594,10 +644,10 @@ private struct ItemCell: View {
     private var isVideo: Bool { item.files.allSatisfy(\.isVideo) }
     private var name: String { item.files.first?.name ?? "" }
 
-    private func badge(_ symbol: String) -> some View {
+    private func badge(_ symbol: String, _ color: Color = .white) -> some View {
         Image(systemName: symbol)
             .font(.caption)
-            .foregroundStyle(.white)
+            .foregroundStyle(color)
             .shadow(radius: 2)
             .padding(5)
     }
@@ -609,7 +659,7 @@ struct ItemRow: View {
 
     var body: some View {
         HStack {
-            Image(systemName: item.files.allSatisfy(\.isVideo) ? "video" : "photo")
+            Image(systemName: item.files.allSatisfy(\.isVideo) ? "video" : item.isMedia ? "photo" : "doc")
                 .foregroundStyle(.secondary)
             VStack(alignment: .leading) {
                 Text(item.files.first?.name ?? "").lineLimit(1)

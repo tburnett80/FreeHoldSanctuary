@@ -109,7 +109,7 @@ final class AppSetup {
         let uploader = DefaultUploadEngine(remoteFiles: remoteFiles, localFiles: Self.localFiles)
         let sharer = DefaultThumbnailEngine(
             cache: thumbnails, photos: photos, remoteFiles: remoteFiles, makeSha256: makeSha256,
-            vaults: vaults)
+            vaults: vaults, documents: CoreGraphicsDocumentPictureAccessor())
         backup = DefaultBackupManager(
             accessTokens: accessTokens, checksums: checksums, remoteFiles: remoteFiles, localFiles: Self.localFiles,
             uploader: uploader, rule: rule,

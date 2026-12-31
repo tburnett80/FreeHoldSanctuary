@@ -59,6 +59,7 @@ private final class FakeBackupManager: BackupManager {
     func upload(_ file: FileToUpload, progress: @escaping @Sendable (Double) -> Void) async throws -> RemoteFile {
         uploaded.append(file.id)
         sentFolders.append(file.folder)
+        sentNames.append(file.name)
         dates.append(file.takenAt)
         groups.append(file.groupID)
         progress(0.5)
@@ -85,9 +86,30 @@ private final class FakeBackupManager: BackupManager {
         return library[id] ?? []
     }
     func existing(_ file: FileToUpload) async throws -> RemoteFile? { already[file.name] }
+    var copyError: SanctuaryError?
+    func copy(ofFile url: URL) async throws -> FileToUpload {
+        if let copyError { throw copyError }
+        return FileToUpload(url: url, name: url.lastPathComponent, contentType: "application/pdf")
+    }
     var folderList: Result<[String]?, SanctuaryError> = .success(nil)
     var sentFolders: [String?] = []
     func folders() async throws -> [String]? { try folderList.get() }
+    /// What is taken in the folder, and what was asked about.
+    var nameClash: NameClash?
+    var clashError: SanctuaryError?
+    var askedNames: [[String]] = []
+    var sentNames: [String] = []
+    var deleted: [String] = []
+    var deleteError: SanctuaryError?
+    func clash(of names: [String], inFolder folder: String) async throws -> NameClash? {
+        askedNames.append(names)
+        if let clashError { throw clashError }
+        return nameClash
+    }
+    func delete(_ files: [RemoteFile]) async throws {
+        if let deleteError { throw deleteError }
+        deleted += files.map(\.name)
+    }
     nonisolated func discard(_ copy: URL) { discarded.continuation.yield(copy) }
 
     func allDiscarded() async -> [URL] {
@@ -228,7 +250,7 @@ private final class OnlyAccess: PhotoLibraryAccessor {
             confirm: { throw SanctuaryError.accountRemoved }, onAccountChanged: { asked += 1 }, onSignInExpired: {})
 
         await model.uploadPicked(libraryID: "p")
-        await model.sendPicked(to: nil)
+        await model.sendPicked(as: "", to: "")
 
         #expect(model.message == nil && asked == 1)
     }
@@ -415,31 +437,119 @@ private final class OnlyAccess: PhotoLibraryAccessor {
 
     @Test func upload_ServerWithFolders_AsksWhereAndSendsThere() async {
         let model = model()
-        backup.folderList = .success(["2026", "2026/12", "Undated", "Family", "2026/Scans"])
-        var files = [original("IMG_1.HEIC"), original("IMG_1.MOV")]
-        // The middle of a month, so it is the same month in every time zone.
-        files[0].takenAt = Date(timeIntervalSince1970: 1_300_000)
-        backup.library["a"] = files
+        backup.folderList = .success(["/", "2026/12", "Family"])
+        backup.library["a"] = [original("IMG_1.HEIC"), original("IMG_1.MOV")]
         await model.uploadPicked(libraryID: "a")
         #expect(model.upload == .choosingFolder && !model.canUpload && !model.isSending)
-        #expect(model.choice?.month == "1970/01" && model.choice?.folders == ["Family", "2026/Scans"])
+        #expect(model.choice?.name == "IMG_1.HEIC" && model.choice?.folder == "/")
+        #expect(model.choice?.folders == ["2026/12", "Family"])
         #expect(backup.uploaded.isEmpty)
 
-        await model.sendPicked(to: " Family/Scans/ ")
+        await model.sendPicked(as: "Beach", to: " Family/Scans/ ")
         #expect(backup.sentFolders == ["Family/Scans", "Family/Scans"] && model.choice == nil)
-        #expect(model.message == "IMG_1.HEIC is backed up, in Family/Scans.")
+        #expect(backup.sentNames == ["Beach.HEIC", "Beach.MOV"])
+        #expect(model.message == "Beach.HEIC is backed up, in Family/Scans.")
     }
 
-    @Test(arguments: [String?.none, "  "])
-    func sendPicked_NoFolder_FilesByMonth(folder: String?) async {
+    @Test func uploadFile_Picked_AsksWhereAndSendsIt() async {
+        let model = model()
+        backup.folderList = .success(["Family"])
+        await model.uploadFile(at: URL(fileURLWithPath: "/tmp/report.pdf"), openFolder: "Family")
+        #expect(model.choice?.name == "report.pdf" && model.choice?.folder == "Family" && backup.uploaded.isEmpty)
+        await model.sendPicked(as: "Taxes", to: "Family")
+        #expect(backup.sentNames == ["Taxes.pdf"] && model.message == "Taxes.pdf is backed up, in Family.")
+    }
+
+    @Test func uploadFile_CannotBeRead_SaysSo() async {
+        let model = model()
+        backup.copyError = .deviceStorage
+        await model.uploadFile(at: URL(fileURLWithPath: "/tmp/report.pdf"))
+        #expect(model.upload == .none && model.message != nil && backup.uploaded.isEmpty)
+    }
+
+    @Test func upload_FolderShown_IsWhereItGoesUnlessChanged() async {
+        let model = model()
+        backup.folderList = .success(["Family"])
+        await model.uploadPicked(libraryID: "p", openFolder: "Family")
+        #expect(model.choice?.folder == "Family")
+    }
+
+    @Test(arguments: ["", "  ", "/"])
+    func sendPicked_NoFolder_GoesToTheTop(folder: String) async {
         let model = model()
         backup.folderList = .success([])
         await model.uploadPicked(libraryID: "p")
-        #expect(model.choice?.month == "Undated")
-        await model.sendPicked(to: folder)
-        #expect(backup.sentFolders == [nil] && model.message?.contains("No date") == true)
-        await model.sendPicked(to: folder)
+        await model.sendPicked(as: "", to: folder)
+        #expect(backup.sentFolders == ["/"] && backup.sentNames == ["a.txt"])
+        #expect(model.message == "a.txt is backed up, at the top of the Library.")
+        await model.sendPicked(as: "", to: folder)
         #expect(backup.uploaded.count == 1)
+    }
+
+    /// A picked item whose name is in the folder already, at the point of asking.
+    private func taken() async -> TransferModel {
+        let model = model()
+        backup.folderList = .success(["Family"])
+        backup.nameClash = NameClash(replaced: [remoteFile("A.TXT")], keepBoth: ["a (1).txt"])
+        await model.uploadPicked(libraryID: "p")
+        await model.sendPicked(as: "a.txt", to: "Family")
+        return model
+    }
+
+    @Test func sendPicked_NameTaken_AsksBeforeSendingAnything() async {
+        let model = await taken()
+        #expect(model.upload == .nameTaken && backup.uploaded.isEmpty && !model.canUpload && !model.isSending)
+        #expect(model.takenName == .init(name: "a.txt", folder: "Family", keepBoth: "a (1).txt"))
+    }
+
+    @Test func replace_NameTaken_SendsAndThenDeletesTheOldOne() async {
+        let model = await taken()
+        backup.duringUpload = { [backup] in #expect(backup.deleted.isEmpty) }
+        await model.replace()
+        #expect(backup.sentNames == ["a.txt"] && backup.deleted == ["A.TXT"])
+        #expect(model.upload == .none && model.takenName == nil)
+        #expect(model.message == "a.txt is backed up, in Family.")
+    }
+
+    @Test func replace_UploadFails_DeletesNothing() async {
+        let model = await taken()
+        backup.uploadError = .serverFailed(status: 500)
+        await model.replace()
+        #expect(backup.deleted.isEmpty)
+        backup.uploadError = nil
+        await model.retryUpload()
+        #expect(backup.deleted == ["A.TXT"])
+    }
+
+    @Test func replace_OldOneCannotBeDeleted_SaysSo() async {
+        let model = await taken()
+        backup.deleteError = .unreachable
+        await model.replace()
+        #expect(model.upload == .none && model.message?.contains("could not be moved") == true)
+    }
+
+    @Test func keepBoth_NameTaken_SendsUnderTheNumberedName() async {
+        let model = await taken()
+        await model.keepBoth()
+        #expect(backup.sentNames == ["a (1).txt"] && backup.deleted.isEmpty)
+        #expect(model.message == "a (1).txt is backed up, in Family.")
+    }
+
+    @Test func cancelTakenName_SendsNothingAndKeepsNoCopy() async {
+        let model = await taken()
+        model.cancelTakenName()
+        #expect(model.upload == .none && model.takenName == nil && backup.uploaded.isEmpty)
+        #expect(await backup.allDiscarded() == [picked.url])
+    }
+
+    @Test func sendPicked_FolderCannotBeChecked_AsksAgain() async {
+        let model = model()
+        backup.folderList = .success([])
+        await model.uploadPicked(libraryID: "p")
+        backup.clashError = .unreachable
+        await model.sendPicked(as: "b", to: "Family")
+        #expect(model.upload == .choosingFolder && model.choice?.folder == "Family" && backup.uploaded.isEmpty)
+        #expect(model.choice?.problem != nil && model.choice?.name == "b.txt")
     }
 
     @Test func cancelChoice_SendsNothingAndKeepsNoCopy() async {
@@ -458,12 +568,12 @@ private final class OnlyAccess: PhotoLibraryAccessor {
         backup.folderList = .success([])
         await model.uploadPicked(libraryID: "p")
         backup.uploadError = error
-        await model.sendPicked(to: ".bad")
+        await model.sendPicked(as: "", to: ".bad")
         #expect(model.upload == .choosingFolder && model.choice?.problem == errorText(for: error))
         #expect(model.message == nil)
 
         backup.uploadError = nil
-        await model.sendPicked(to: "Good")
+        await model.sendPicked(as: "", to: "Good")
         #expect(model.upload == .none && backup.sentFolders == [".bad", "Good"])
     }
 

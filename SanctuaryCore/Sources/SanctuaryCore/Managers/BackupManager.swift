@@ -1,15 +1,25 @@
 import Foundation
 
+#if canImport(UniformTypeIdentifiers)
+import UniformTypeIdentifiers
+#endif
+
 public protocol BackupManager: Sendable {
     /// Whether "Wi-Fi only" keeps files from being sent or fetched just now.
     func isHeldBack() async -> Bool
     /// Local copies of an item's originals, as automatic backup would send them: same content, names, date and group.
     /// Empty when the app may not see the item.
     func originals(ofItem id: String) async throws -> [FileToUpload]
+    /// A local copy of a file picked in Files, under its own name.
+    func copy(ofFile url: URL) async throws -> FileToUpload
     /// The file on the server with this content, whatever its name. One in Recently deleted has an `eraseAt`.
     func existing(_ file: FileToUpload) async throws -> RemoteFile?
-    /// The folders on the server that hold files. Nil when the server does not let one be chosen.
+    /// The folders on the server, empty ones included. Nil when the server does not let one be chosen.
     func folders() async throws -> [String]?
+    /// What is already in a folder under any of these names, whatever their case. Nil when they are all free.
+    func clash(of names: [String], inFolder folder: String) async throws -> NameClash?
+    /// Moves files to Recently deleted.
+    func delete(_ files: [RemoteFile]) async throws
     /// Uploads a local copy and removes it once the server has it. After an error the copy stays, so the same upload
     /// can be tried again.
     func upload(_ file: FileToUpload, progress: @escaping @Sendable (Double) -> Void) async throws -> RemoteFile
@@ -57,14 +67,48 @@ public struct DefaultBackupManager: BackupManager {
     public func isHeldBack() async -> Bool { await rule.isHeldBack() }
 
     public func folders() async throws -> [String]? {
-        // The server does not know the folders of encrypted files.
-        if (try? vaults.current())?.isEncrypting == true {
+        // The server does not know the folders of encrypted files, or the names of encrypted folders.
+        if let vault = try? vaults.current(), vault.isEncrypting {
             try await library.update()
             let live = try await library.shortFiles().filter { $0.deletedAt == nil }
-            return Set(live.compactMap(\.folder)).sorted()
+            let access = try await accessTokens.access()
+            let stored = try await remoteFiles.storedFolders(on: access.server, accessToken: access.accessToken)
+            // One that cannot be read is left out.
+            let named = stored.compactMap { folder in
+                folder.info.flatMap { try? vault.folderPath($0, key: folder.key) }
+            }
+            return Set(live.compactMap(\.folder) + named).sorted()
         }
         let access = try await accessTokens.access()
+        // These include the stored ones.
         return try await remoteFiles.folders(on: access.server, accessToken: access.accessToken)
+    }
+
+    public func clash(of names: [String], inFolder folder: String) async throws -> NameClash? {
+        try await library.update()
+        var there: [RemoteFile] = []
+        var all: [RemoteFile] = []
+        // Only the full list has names.
+        for month in (await library.saved()?.months.keys).map(Array.init) ?? [] {
+            let files = try await library.files(inMonth: month).filter { $0.deletedAt == nil }
+            all += files
+            there += files.filter { $0.folder == folder }
+        }
+        let wanted = Set(names.map { $0.lowercased() })
+        let clashing = Set(there.filter { wanted.contains($0.name.lowercased()) }.map(\.id))
+        guard !clashing.isEmpty else { return nil }
+        let replaced = BackedUpItem.grouping(all).filter { $0.files.contains { clashing.contains($0.id) } }
+        return NameClash(
+            replaced: replaced.flatMap(\.files), keepBoth: FileNames.numbered(names, avoiding: there.map(\.name)))
+    }
+
+    public func delete(_ files: [RemoteFile]) async throws {
+        for file in files {
+            let access = try await accessTokens.access()
+            try await remoteFiles.delete(id: file.id, from: access.server, accessToken: access.accessToken)
+        }
+        // The next update brings it anyway.
+        _ = try? await library.update()
     }
 
     public func originals(ofItem id: String) async throws -> [FileToUpload] {
@@ -93,6 +137,30 @@ public struct DefaultBackupManager: BackupManager {
             throw error
         }
         return files
+    }
+
+    public func copy(ofFile url: URL) async throws -> FileToUpload {
+        let copy = try localFiles.newFile()
+        do {
+            // In pieces, so a large file is never held in memory.
+            try localFiles.copy(url, from: 0, to: copy)
+            let name = url.lastPathComponent
+            return FileToUpload(
+                url: try localFiles.rename(copy, to: name), name: name,
+                contentType: Self.contentType(of: url.pathExtension))
+        } catch {
+            localFiles.remove(copy)
+            throw error
+        }
+    }
+
+    private static func contentType(of ending: String) -> String {
+        #if canImport(UniformTypeIdentifiers)
+        if let type = UTType(filenameExtension: ending)?.preferredMIMEType {
+            return type
+        }
+        #endif
+        return "application/octet-stream"
     }
 
     public func existing(_ file: FileToUpload) async throws -> RemoteFile? {
@@ -146,6 +214,8 @@ public struct DefaultBackupManager: BackupManager {
             try uploadIds.save(sending.id, for: checksum)
             stored = try await send(sending, sealed.checksum, access, progress)
         }
+        // While the copy is still here to draw it from.
+        thumbnails.keepPicture(of: stored, from: file)
         localFiles.remove(file.url)
         remember(checksum, of: file)
         await thumbnails.share(stored, ofItem: file.libraryID, to: access, unmeteredOnly: sending.unmeteredOnly)

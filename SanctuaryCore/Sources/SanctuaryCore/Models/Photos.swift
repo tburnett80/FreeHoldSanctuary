@@ -336,6 +336,8 @@ public struct BackedUpItem: Identifiable, Equatable, Sendable {
 
     public var takenAt: Date? { files.first?.takenAt }
     public var isOnlyVideo: Bool { files.allSatisfy(\.isVideo) }
+    /// Whether Photos can take it.
+    public var isMedia: Bool { originals.allSatisfy(\.isMedia) }
     /// The folder the user put it in, when that is not the one of its month.
     public var ownFolder: String? {
         let dated = month.map { $0.replacingOccurrences(of: "-", with: "/") } ?? "Undated"
@@ -351,8 +353,11 @@ public struct RestoreResult: Equatable, Sendable {
     public var restored = 0
     public var alreadyOnDevice = 0
     public var failed = 0
+    /// Items that are not photos or videos, so Photos cannot take them.
+    public var notMedia = 0
 
-    public init(restored: Int = 0, alreadyOnDevice: Int = 0, failed: Int = 0) {
+    public init(restored: Int = 0, alreadyOnDevice: Int = 0, failed: Int = 0, notMedia: Int = 0) {
+        self.notMedia = notMedia
         self.restored = restored
         self.alreadyOnDevice = alreadyOnDevice
         self.failed = failed

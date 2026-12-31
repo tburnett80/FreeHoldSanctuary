@@ -199,6 +199,9 @@ public struct DefaultKeyChangeManager: KeyChangeManager {
         case .file:
             try await remoteFiles.delete(id: item.id, from: access.server, accessToken: access.accessToken)
             try await remoteFiles.erase(id: item.id, from: access.server, accessToken: access.accessToken)
+        case .folder:
+            // Only its stored name. No file is touched.
+            try await remoteFiles.deleteFolder(id: item.id, on: access.server, accessToken: access.accessToken)
         case .record:
             guard let kind = item.kind else { return }
             try await records.eraseRecord(

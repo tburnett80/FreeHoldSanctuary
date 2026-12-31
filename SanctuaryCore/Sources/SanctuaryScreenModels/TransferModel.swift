@@ -9,8 +9,10 @@ public final class TransferModel {
     public enum Upload: Equatable {
         case none
         case preparing
-        /// The originals are ready and the user is asked where they go.
+        /// The originals are ready and the user is asked what they are called and where they go.
         case choosingFolder
+        /// The folder has a file of that name, and the user is asked what to do.
+        case nameTaken
         /// "Wi-Fi only" is on and there is no Wi-Fi. Goes on by itself.
         case waitingForWiFi(FileToUpload)
         case sending(FileToUpload, fraction: Double)
@@ -25,20 +27,30 @@ public final class TransferModel {
         public var id: UUID { item.id }
     }
 
-    /// Where a picked item can go.
+    /// What a picked item is called and where it can go.
     public struct FolderChoice: Identifiable, Equatable, Sendable {
         public let id: UUID
-        public let name: String
-        /// Where it goes unless another folder is chosen, such as "2026/12".
-        public let month: String
-        /// The user's own folders.
+        /// Its original name, or the one chosen before. It can be changed.
+        public var name: String
+        /// Where it goes unless another folder is chosen: the folder the Library shows, or its top.
+        public var folder: String
+        /// The folders there are, apart from the top.
         public let folders: [String]
-        /// Why the folder chosen before could not be used.
+        /// Why it could not be sent as chosen before.
         public var problem: String?
+    }
+
+    /// A name that is in the folder already.
+    public struct TakenName: Equatable, Sendable {
+        public let name: String
+        public let folder: String
+        /// What it is sent as to keep both.
+        public let keepBoth: String
     }
 
     public private(set) var upload = Upload.none
     public private(set) var choice: FolderChoice?
+    public private(set) var takenName: TakenName?
     /// The item being downloaded.
     public private(set) var downloading: UUID?
     /// The last download. Set to nil when the user is done with it.
@@ -55,8 +67,15 @@ public final class TransferModel {
 
     /// What is left to send of one picked item. A Live Photo is two files.
     private struct Batch {
-        let name: String
+        var name: String
         var queue: [FileToUpload]
+        /// The folder the Library showed when the item was picked.
+        var openFolder: String?
+        var clash: NameClash?
+        /// Moved to Recently deleted once the new files are stored.
+        var replaced: [RemoteFile] = []
+        /// Of this item's files, those the server had already.
+        var found: Set<UUID> = []
         /// Set once something was sent, to its month, which may be unknown.
         var sentMonth: String??
         var isDeleted = false
@@ -67,6 +86,7 @@ public final class TransferModel {
     }
 
     private var batch: Batch?
+    private var openFolder: String?
     private let backup: any BackupManager
     private let photos: any PhotoLibraryAccessor
     private let onSignInExpired: @MainActor () -> Void
@@ -96,14 +116,16 @@ public final class TransferModel {
     public var isSending: Bool {
         switch upload {
         case .preparing, .sending: true
-        case .none, .failed, .waitingForWiFi, .choosingFolder: false
+        case .none, .failed, .waitingForWiFi, .choosingFolder, .nameTaken: false
         }
     }
 
     /// Sends the originals of a picked item, and nothing when the app may not see it. The picker's own copy can
     /// differ from the original, so it is never sent.
     /// - Parameter libraryID: The picked item in Photos.
-    public func uploadPicked(libraryID: String?) async {
+    /// - Parameter openFolder: The folder the Library shows. Nil when it shows everything.
+    public func uploadPicked(libraryID: String?, openFolder: String? = nil) async {
+        self.openFolder = openFolder
         await upload(libraryID, afterChoosing: false)
     }
 
@@ -114,6 +136,45 @@ public final class TransferModel {
         guard canUpload else { return }
         await choose()
         await upload(libraryID, afterChoosing: true)
+    }
+
+    /// Sends a file picked in Files.
+    /// - Parameter openFolder: The folder the Library shows. Nil when it shows everything.
+    public func uploadFile(at url: URL, openFolder: String? = nil) async {
+        guard canUpload else { return }
+        self.openFolder = openFolder
+        upload = .preparing
+        do {
+            try await offer([try await backup.copy(ofFile: url)])
+        } catch {
+            giveUp(error)
+        }
+    }
+
+    /// Asks what the picked files are called and where they go, or sends them when there is nothing to ask.
+    private func offer(_ files: [FileToUpload]) async throws {
+        guard let first = files.first else { return }
+        batch = Batch(name: first.name, queue: files, openFolder: openFolder)
+        // Nothing to ask when the server has all of it: it stays where it is.
+        var isNew = false
+        for file in files where !isNew {
+            isNew = try await backup.existing(file) == nil
+        }
+        if isNew, let folders = try await backup.folders() {
+            ask(
+                FolderChoice(
+                    id: UUID(), name: first.name, folder: batch?.openFolder ?? Folders.top,
+                    folders: folders.filter { $0 != Folders.top }))
+        } else {
+            await sendAll()
+        }
+    }
+
+    private func giveUp(_ error: any Error) {
+        batch?.queue.forEach { backup.discard($0.url) }
+        batch = nil
+        upload = .none
+        show(error)
     }
 
     private func upload(_ libraryID: String?, afterChoosing: Bool) async {
@@ -131,7 +192,7 @@ public final class TransferModel {
                 return
             }
             let files = if let libraryID { try await backup.originals(ofItem: libraryID) } else { [FileToUpload]() }
-            guard let first = files.first else {
+            guard !files.isEmpty else {
                 if let libraryID, access == .limited, !afterChoosing {
                     upload = .none
                     needsAccess = libraryID
@@ -142,47 +203,101 @@ public final class TransferModel {
                 }
                 return
             }
-            batch = Batch(name: first.name, queue: files)
-            // Nothing to ask when the server has all of it: it stays where it is.
-            var isNew = false
-            for file in files where !isNew {
-                isNew = try await backup.existing(file) == nil
-            }
-            if isNew, let folders = try await backup.folders() {
-                ask(
-                    FolderChoice(
-                        id: UUID(), name: first.name, month: Self.monthFolder(first.takenAt),
-                        folders: folders.filter { !Self.isDateFolder($0) }))
-            } else {
-                await sendAll()
-            }
+            try await offer(files)
         } catch {
-            batch?.queue.forEach { backup.discard($0.url) }
-            batch = nil
-            upload = .none
-            show(error)
+            giveUp(error)
         }
     }
 
-    /// Sends the picked item once the user has said where to.
-    /// - Parameter folder: Nil, or empty, files it by when it was taken.
-    public func sendPicked(to folder: String?) async {
-        guard upload == .choosingFolder, choice != nil else { return }
+    /// Sends the picked item once the user has said as what and where to.
+    /// - Parameter name: Nothing typed keeps the original name.
+    /// - Parameter folder: A path such as "Family/Scans". Nothing is the top of the Library.
+    public func sendPicked(as name: String, to folder: String) async {
+        guard upload == .choosingFolder, var asked = choice else { return }
         choice = nil
-        let typed = folder?.trimmingCharacters(in: CharacterSet(charactersIn: "/ ").union(.newlines))
-        let chosen = typed?.isEmpty == false ? typed : nil
+        upload = .preparing
+        let chosen = Folders.path(fromTyped: folder)
+        let queue = batch?.queue ?? []
+        for (index, renamed) in FileNames.renamed(queue.map(\.name), to: name).enumerated() {
+            batch?.queue[index].name = renamed
+            batch?.queue[index].folder = chosen
+        }
         batch?.folder = chosen
-        if let count = batch?.queue.count {
-            for index in 0..<count {
-                batch?.queue[index].folder = chosen
+        let first = batch?.queue.first?.name ?? asked.name
+        batch?.name = first
+        do {
+            let new = try await newFiles()
+            if let clash = try await backup.clash(of: new.map(\.name), inFolder: chosen) {
+                batch?.clash = clash
+                takenName = TakenName(
+                    name: new.first?.name ?? asked.name, folder: chosen, keepBoth: clash.keepBoth.first ?? "")
+                upload = .nameTaken
+                return
             }
+        } catch {
+            // Nothing was sent, so it can be chosen again.
+            asked.folder = chosen
+            asked.name = first
+            asked.problem = errorText(for: error)
+            ask(asked)
+            if asked.problem == nil || isAboutTheAccount(error) || error as? SanctuaryError == .signInExpired {
+                show(error)
+            }
+            return
         }
         await sendAll()
     }
 
-    /// The user chose no folder, so nothing is sent. Does nothing once one has been chosen.
+    /// Sends it, and then moves what had the name to Recently deleted.
+    public func replace() async {
+        guard upload == .nameTaken, let clash = batch?.clash else { return }
+        takenName = nil
+        batch?.replaced = clash.replaced
+        await sendAll()
+    }
+
+    /// Sends it under a numbered name.
+    public func keepBoth() async {
+        guard upload == .nameTaken, let clash = batch?.clash else { return }
+        takenName = nil
+        upload = .preparing
+        do {
+            let new = Set(try await newFiles().map(\.id))
+            var names = clash.keepBoth
+            for index in (batch?.queue ?? []).indices where new.contains(batch?.queue[index].id ?? UUID()) {
+                guard !names.isEmpty else { break }
+                batch?.queue[index].name = names.removeFirst()
+            }
+            let first = batch?.queue.first?.name ?? ""
+            batch?.name = clash.keepBoth.first ?? first
+        } catch {
+            upload = .nameTaken
+            takenName = TakenName(
+                name: batch?.name ?? "", folder: batch?.folder ?? Folders.top, keepBoth: clash.keepBoth.first ?? "")
+            show(error)
+            return
+        }
+        await sendAll()
+    }
+
+    /// The files of the picked item that the server does not have. Only these get the name.
+    private func newFiles() async throws -> [FileToUpload] {
+        var new: [FileToUpload] = []
+        for file in batch?.queue ?? [] where try await backup.existing(file) == nil {
+            new.append(file)
+        }
+        return new
+    }
+
+    /// The user chose no folder or name, so nothing is sent. Does nothing once one has been chosen.
     public func cancelChoice() {
         guard choice != nil else { return }
+        discardUpload()
+    }
+
+    /// The user would rather send nothing. Does nothing once one of the others has been chosen.
+    public func cancelTakenName() {
+        guard takenName != nil else { return }
         discardUpload()
     }
 
@@ -192,15 +307,8 @@ public final class TransferModel {
         upload = .choosingFolder
     }
 
-    private static func monthFolder(_ takenAt: Date?) -> String {
-        guard let takenAt else { return "Undated" }
-        let parts = Calendar(identifier: .gregorian).dateComponents([.year, .month], from: takenAt)
-        return String(format: "%04d/%02d", parts.year ?? 0, parts.month ?? 0)
-    }
-
-    /// One the server makes by itself.
-    private static func isDateFolder(_ folder: String) -> Bool {
-        folder == "Undated" || folder.wholeMatch(of: /[0-9]{4}(\/(0[1-9]|1[0-2]))?/) != nil
+    private static func place(_ folder: String) -> String {
+        folder == Folders.top ? "at the top of the Library" : "in \(folder)"
     }
 
     private func stop(_ why: String) {
@@ -216,12 +324,13 @@ public final class TransferModel {
     /// Gives up an upload that failed or is waiting.
     public func discardUpload() {
         switch upload {
-        case .failed, .waitingForWiFi, .choosingFolder: break
+        case .failed, .waitingForWiFi, .choosingFolder, .nameTaken: break
         case .none, .preparing, .sending: return
         }
         batch?.queue.forEach { backup.discard($0.url) }
         batch = nil
         choice = nil
+        takenName = nil
         upload = .none
     }
 
@@ -248,11 +357,24 @@ public final class TransferModel {
             guard await send(file) else { return }
         }
         guard let done = batch else { return }
+        // Only once the new one is safely there.
+        let replaced = done.sentMonth == nil ? [] : done.replaced.filter { !done.found.contains($0.id) }
+        var isLeft = false
+        if !replaced.isEmpty {
+            upload = .preparing
+            do {
+                try await backup.delete(replaced)
+            } catch {
+                isLeft = true
+            }
+        }
         batch = nil
         upload = .none
         message =
             if done.sentMonth != nil, let folder = done.folder {
-                "\(done.name) is backed up, in \(folder)."
+                "\(done.name) is backed up, \(Self.place(folder))."
+                    + (isLeft
+                        ? " The one it replaces could not be moved to Recently deleted. Delete it in the Library." : "")
             } else if let month = done.sentMonth {
                 month == nil
                     ? "\(done.name) is backed up. It has no date, so it is under No date at the end of the Library."
@@ -260,7 +382,7 @@ public final class TransferModel {
             } else if done.isDeleted {
                 "\(done.name) is in Recently deleted on the server, so it was not sent again. Recover it there."
             } else {
-                "\(done.name) is already backed up\(done.foundIn.map { ", in \($0)" } ?? ""), so it was not sent again."
+                "\(done.name) is already backed up\(done.foundIn.map { ", \(Self.place($0))" } ?? ""), so it was not sent again."
             }
     }
 
@@ -277,6 +399,7 @@ public final class TransferModel {
                     return true
                 }
                 batch?.foundIn = found.folder
+                batch?.found.insert(found.id)
                 if let group = found.groupID, let count = batch?.queue.count {
                     // The other half of a Live Photo joins the one that is there.
                     for index in 0..<count {
@@ -309,6 +432,9 @@ public final class TransferModel {
             // Another folder can still be chosen.
             if [.invalidFolder, .folderUnavailable].contains(error as? SanctuaryError), var choice = batch?.choice {
                 choice.problem = errorText(for: error)
+                choice.folder = batch?.folder ?? choice.folder
+                choice.name = batch?.queue.first?.name ?? choice.name
+                batch?.replaced = []
                 ask(choice)
                 return false
             }

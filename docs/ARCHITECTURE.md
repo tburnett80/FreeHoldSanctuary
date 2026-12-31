@@ -78,11 +78,11 @@ A record holds what iOS lets an app read of an event, including its calendar, al
 
 Files are sent through a background URL session (`BackgroundUploads`), so what is being sent goes on after the app is left or closed, and iOS wakes the app when it is done. The app also asks to be woken now and then (`BGAppRefreshTask` and `BGProcessingTask`), and then backs up what is new with the same run the screen shows. iOS picks the times, and may wake an app it sees little of only rarely, or not after the user swipes it away. "Wi-Fi only" is set on each request, so a send waits for Wi-Fi. Exporting, encrypting and listing only happen while the app is awake.
 
-## Backing up a file
+## Uploading a file
 
-"+" in the Library tab backs up one picked photo or video. It goes under the month it was taken, or "No date" when that is not known, unless a folder is chosen (see Folders).
+"+" in the Library tab uploads one photo or video from Photos, or any file from Files. The user is asked for its name and folder (see Folders).
 
-1. The item's originals are exported from Photos to a temporary folder.
+1. The item's originals are exported from Photos, or the picked file is copied, to a temporary folder.
 2. The copy's size and SHA-256 are computed while reading it in pieces.
 3. The file is sent with its checksum and an ID chosen by the app.
 4. The server's record is compared with the checksum. Only then is the copy removed.
@@ -117,7 +117,7 @@ The ID of each backup upload is kept on the device, by the file's checksum, so c
 
 ## Restoring
 
-The Library tab is a grid by month. A selection, a month or everything not on the device can be restored. Each file is downloaded and compared with its checksum, and the item is added to Photos with its original date. Items still on the device are passed over.
+The Library tab is a grid by month. A selection, a month or everything not on the device can be restored. Files that are not photos or videos are never added to Photos; "Save or share a copy" gets them. Each file is downloaded and compared with its checksum, and the item is added to Photos with its original date. Items still on the device are passed over.
 
 "On the device" is judged by the checksums a backup has kept. An original not read yet is not recognised, so restoring it makes a second copy; the app warns before restoring everything when that can happen.
 
@@ -135,6 +135,8 @@ Albums and favourites are not backed up.
 ## Pictures in the Library tab
 
 The phone makes a small picture of each item it holds, keeps it, and gives it to the server after the file itself (`ThumbnailEngine`, 256 KB at most). The phone shows an edited item as edited, so such a picture is never kept or sent as the original's: it belongs to the edit. A backup also sends the ones the server is missing. A failure never counts against the backup, and the next run tries again.
+
+A PDF uploaded with "+" gets the picture of its first page (`DocumentPictureAccessor`): JPEG at quality 0.7 on white, turned as the page says, short side 320 px, long side 1280 px at most. The web app draws by the same rules, and the Library shows either. A PDF that cannot be drawn keeps its icon.
 
 For an item that is not on the device, such as after a reinstall, the Library loads the server's picture and keeps it. "Wi-Fi only" holds for these too, so on mobile data such items show their name. Servers before 0.2.3 keep no pictures.
 
@@ -154,7 +156,11 @@ They are kept in a folder for each month. Past 10,000 pictures or 500 MB, whole 
 
 ## Folders
 
-From server 0.2.4 on, "+" asks where a new item goes: by month, a folder of the user's that already holds files, or a new one (`FreeHold-Folder`). The server decides which names it accepts. Content the server already has is not sent and not moved, and the app says where it is. Automatic backup never names a folder.
+"+" starts in the folder the Library shows, or else at the top of the Library, which is written `/` (`FreeHold-Folder`, and `folder` in encrypted details). A typed folder is made by uploading into it. The server decides which names it accepts. Content the server already has is not sent and not moved, and the app says where it is. Automatic backup never names a folder, so its files go by month.
+
+A file's name can be changed before it is sent. When the folder has that name, whatever its case, the app asks: replace, which moves every file of the old item to Recently deleted after the new one is stored, or keep both, numbered like `report (1).pdf`.
+
+The folders offered include the empty ones made in the web app (`GET /api/v1/folders`). On an encrypted account their names are encrypted, and a key replacement moves them to the new key with everything else.
 
 The Library's "Folders" menu shows only what is in one folder, going by the folder each listed file has.
 
@@ -176,7 +182,7 @@ Every backup switch is in Settings: photos, videos, "Wi-Fi only", contacts and c
 
 "Wi-Fi only" covers every transfer of a photo or video (`NetworkRuleEngine`): requests are refused mobile data and hotspots, also on 5G that iOS does not count as expensive, nothing is tried with no connection, "+" waits for Wi-Fi, and restoring or saving a copy says why it cannot. Signing in, listing and deleting work on any connection.
 
-"+" sends only originals from Photos (automatic backup adds the edited versions), with their names and dates, as automatic backup does. The picker is used for the item's ID alone, because the copy it gives can be re-saved. When the app may not see the item, the user is asked to add it to the allowed photos, and nothing is uploaded without that.
+From Photos, "+" sends only originals (automatic backup adds the edited versions), with their names and dates, as automatic backup does. The picker is used for the item's ID alone, because the copy it gives can be re-saved. When the app may not see the item, the user is asked to add it to the allowed photos, and nothing is uploaded without that.
 
 The server matches files by upload id only, so before "+" sends one the app looks for the same content in the library and in Recently deleted. "+" and automatic backup also share upload ids by checksum.
 

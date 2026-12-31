@@ -410,4 +410,25 @@ final class StubProtocol: URLProtocol {
         #expect(page.files.map(\.id) == [Self.id] && page.next == nil)
         #expect(query.value == "after=\(Self.id.uuidString)")
     }
+
+    @Test func storedFolders_Listed_AreReadAndNoneFromAnOlderServer() async throws {
+        let (http, server) = StubProtocol.client { _ in
+            (200, #"{"folders":[{"id":"\#(Self.id)","path":"Family","key":null,"info":null}]}"#)
+        }
+        let folders = try await HTTPRemoteFileAccessor(http: http).storedFolders(on: server, accessToken: "t")
+        #expect(folders == [StoredFolder(id: Self.id, path: "Family")])
+        let (old, oldServer) = StubProtocol.client { _ in (404, "") }
+        #expect(try await HTTPRemoteFileAccessor(http: old).storedFolders(on: oldServer, accessToken: "t").isEmpty)
+    }
+
+    @Test(arguments: [204, 404])
+    func deleteFolder_GoneOrNeverThere_Succeeds(status: Int) async throws {
+        let seen = Shared<String?>(nil)
+        let (http, server) = StubProtocol.client { request in
+            seen.value = "\(request.httpMethod!) \(request.url!.path())"
+            return (status, "")
+        }
+        try await HTTPRemoteFileAccessor(http: http).deleteFolder(id: Self.id, on: server, accessToken: "t")
+        #expect(seen.value == "DELETE /base/api/v1/folders/\(Self.id.uuidString.lowercased())")
+    }
 }

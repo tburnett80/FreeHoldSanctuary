@@ -229,6 +229,10 @@ public actor DefaultLibraryEngine: LibraryEngine {
 
     private static func short(_ file: RemoteFile) -> RemoteFile {
         var file = file
+        // A camera format known only by its name is still a picture once the name is left out.
+        if file.isMedia, !file.isVideo, !file.contentType.hasPrefix("image/"), !file.isUnreadable {
+            file.contentType = "image/x-unknown"
+        }
         file.name = ""
         file.key = nil
         file.info = nil

@@ -17,6 +17,10 @@ public protocol RemoteFileAccessor: Sendable {
     func changes(list: String?, after: Int64, on server: URL, accessToken: String) async throws -> FileChanges
     /// The folders that hold files. Nil from a server without folders.
     func folders(on server: URL, accessToken: String) async throws -> [String]?
+    /// The folders kept by themselves, empty ones included. None from a server without them.
+    func storedFolders(on server: URL, accessToken: String) async throws -> [StoredFolder]
+    /// Removes a stored folder, never a file. Does nothing when it is not there.
+    func deleteFolder(id: UUID, on server: URL, accessToken: String) async throws
     /// Keeps a small picture of a stored file, replacing any there is.
     func uploadThumbnail(
         _ picture: SealedRecord, sha256: Data, of id: UUID, on server: URL, accessToken: String, unmeteredOnly: Bool
