@@ -122,6 +122,16 @@ private final class OnlyAccess: PhotoLibraryAccessor {
 
 @MainActor
 @Suite struct AppModelTests {
+    @Test func signOut_Always_EndsTheWorkFirst() async {
+        let model = AppModel(accounts: FakeAccountManager(.success(server)))
+        var signedInWhenTold: Bool?
+        model.willSignOut = { signedInWhenTold = model.server != nil }
+
+        await model.signOut()
+
+        #expect(signedInWhenTold == true && model.server == nil)
+    }
+
     @Test func start_WithAccount_IsSignedIn() {
         #expect(AppModel(accounts: FakeAccountManager(.success(server))).server == server)
         #expect(AppModel(accounts: FakeAccountManager(.success(server))).userName() == "tim")
@@ -208,6 +218,19 @@ private final class OnlyAccess: PhotoLibraryAccessor {
         backup.library["known"] = [original("a.txt")]
         await model.uploadPicked(libraryID: "known")
         #expect(model.message?.contains("month it was taken") == true)
+    }
+
+    @Test func upload_AccountRefused_ShowsNoMessageAndAsksAgain() async {
+        var asked = 0
+        backup.library["p"] = [picked]
+        let model = TransferModel(
+            backup: backup, photos: OnlyAccess(.full, answer: .full),
+            confirm: { throw SanctuaryError.accountRemoved }, onAccountChanged: { asked += 1 }, onSignInExpired: {})
+
+        await model.uploadPicked(libraryID: "p")
+        await model.sendPicked(to: nil)
+
+        #expect(model.message == nil && asked == 1)
     }
 
     @Test func upload_ServerNotYetAsked_SendsNothing() async {

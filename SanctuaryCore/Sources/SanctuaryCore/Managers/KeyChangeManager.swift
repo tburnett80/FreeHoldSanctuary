@@ -79,9 +79,8 @@ public struct DefaultKeyChangeManager: KeyChangeManager {
         // Noted first, so this device finishes the job even if it is closed right after the server started.
         try keys.saveStartedConversion(publicKey, for: server)
         var tries = 0
-        var tagged = 0
         while true {
-            tagged += try await tagFiles(for: identity, publicKey: publicKey)
+            try await tagFiles(for: identity, publicKey: publicKey)
             let access = try await accessTokens.access()
             do {
                 try await confirmed(publicKey) {
@@ -94,8 +93,9 @@ public struct DefaultKeyChangeManager: KeyChangeManager {
             }
         }
         try keys.save(.on(publicKey: publicKey), for: server)
-        // With nothing to convert there will be nothing to sign, and no later request to is this device's.
-        if tagged == 0, tries == 0 {
+        // With nothing to convert there will be nothing to sign, and no later request to is this device's. Contacts
+        // and events are converted as well as files, so only the server can tell.
+        if let now = try? await progress(), now.state == .on {
             try keys.saveStartedConversion(nil, for: server)
         }
         // What was sent so far was not encrypted, so no upload of it can be continued.
@@ -238,7 +238,7 @@ public struct DefaultKeyChangeManager: KeyChangeManager {
         }
     }
 
-    private func tagFiles(for identity: AgeIdentity, publicKey: String) async throws -> Int {
+    private func tagFiles(for identity: AgeIdentity, publicKey: String) async throws {
         var tags: [FileContentTag] = []
         for list in [remoteFiles.list, remoteFiles.listDeleted] {
             var after: UUID?
@@ -255,7 +255,6 @@ public struct DefaultKeyChangeManager: KeyChangeManager {
                 Array(tags[start..<min(start + Self.tagBatch, tags.count)]), publicKey: publicKey,
                 on: access.server, accessToken: access.accessToken)
         }
-        return tags.count
     }
 
     private func sign(with identity: AgeIdentity, publicKey: String) async throws {

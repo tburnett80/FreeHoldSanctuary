@@ -42,6 +42,7 @@ private final class FakeStore: RecordStoreAccessor {
         return local(id, content)
     }
     func update(_ id: String, to content: Data) async throws -> LocalRecord {
+        if unwritable.value { throw SanctuaryError.deviceStorage }
         items.change { $0[id] = content }
         return local(id, content)
     }
@@ -57,16 +58,35 @@ private final class FakeRecordServer: RemoteRecordAccessor {
     let sentHashes = Shared(true)
     let asked = Shared<[Bool]>([])
     private let version = Shared<Int64>(0)
+    let list = Shared("list-1")
+
+    struct Backup {
+        let records: [UUID: SyncRecord]
+        let version: Int64
+    }
+
+    func backUp() -> Backup { Backup(records: records.value, version: version.value) }
+
+    /// As after the admin restores a backup and gives the lists new IDs, or with nothing, after losing the database.
+    func restore(_ backup: Backup = Backup(records: [:], version: 0), newList: Bool = true) {
+        records.value = backup.records
+        version.value = backup.version
+        if newList { list.value += "+" }
+    }
     /// Small, so that more than one page is asked for.
     let pageSize = 2
 
     func changes(
-        _ kind: SyncKind, after: Int64, on server: URL, accessToken: String, unmeteredOnly: Bool
+        _ kind: SyncKind, list known: String?, after: Int64, on server: URL, accessToken: String, unmeteredOnly: Bool
     ) async throws -> RecordChanges {
         asked.value.append(unmeteredOnly)
+        let highest = records.value.values.map(\.version).max() ?? 0
+        if known.map({ $0 != list.value }) ?? (after > 0) || after > highest {
+            throw SanctuaryError.listReset
+        }
         let changed = records.value.values.filter { $0.version > after }.sorted { $0.version < $1.version }
         let page = Array(changed.prefix(pageSize))
-        return RecordChanges(records: page, next: page.last?.version ?? after, more: changed.count > pageSize)
+        return RecordChanges(list: list.value, records: page, next: page.last?.version ?? after, more: changed.count > pageSize)
     }
 
     func put(
@@ -119,6 +139,19 @@ private final class FakeRecordServer: RemoteRecordAccessor {
             deleteCode: record.deleteCode)
         records.change { $0[record.id] = stored }
         return stored
+    }
+
+    /// As a server that lost or damaged what it stored: the same record and version with other content.
+    func damage(_ id: UUID, content: Data, missing: Bool = false) {
+        records.change {
+            guard let old = $0[id] else { return }
+            var expected = TestSha256()
+            expected.update(old.content)
+            $0[id] = SyncRecord(
+                id: id, version: old.version, editedAt: old.editedAt, content: content, deletedAt: old.deletedAt,
+                contentEditedAt: old.contentEditedAt, key: old.key, code: old.code, deleteCode: old.deleteCode,
+                contentSha256: expected.digest().hex, contentMissing: missing)
+        }
     }
 
     /// As another device would, or a server that cannot make codes when `vault` is nil.
@@ -483,5 +516,225 @@ private struct Device {
         #expect(engine.merge(Data(), plain) == plain)
         #expect(engine.summary(full).title == "Dentist" && !engine.summary(full).detail.isEmpty)
         #expect(engine.summary(Data()).title == "Event")
+    }
+}
+
+/// What happens when the server has lost changes, with and without encryption.
+@Suite struct SyncAfterServerResetTests {
+    private let server = FakeRecordServer()
+
+    private func device(_ encrypts: Bool) -> Device {
+        var device = Device(server: server)
+        device.encrypts = encrypts
+        return device
+    }
+
+    private func opened(_ device: Device) throws -> Set<Data> {
+        let vault = try device.encrypts
+            ? FixedVaults(files: DiskLocalFileAccessor(root: device.folder.url)).current()
+            : PlainVaults(files: DiskLocalFileAccessor(root: device.folder.url)).current()
+        return Set(try server.records.value.values.filter { $0.deletedAt == nil }.map {
+            try vault.openRecord($0, .contacts)
+        })
+    }
+
+    @Test(arguments: [false, true])
+    func emptiedServer_GetsEverythingAgainUnderTheSameIDs(encrypts: Bool) async throws {
+        let first = device(encrypts), second = device(encrypts)
+        first.store.items.value = ["a": contact("Ann"), "b": contact("Bob")]
+        try await first.start()
+        try await second.start()
+        let ids = Set(server.records.value.keys)
+        server.restore()
+
+        #expect(try await first.sync().sent == 2)
+        #expect(try await second.sync().sent == 0)
+
+        #expect(Set(server.records.value.keys) == ids)
+        #expect(Set(first.contacts) == [contact("Ann"), contact("Bob")] && Set(second.contacts) == Set(first.contacts))
+        #expect(try opened(first) == Set(first.contacts))
+        #expect(try await first.sync() == SyncResult())
+    }
+
+    @Test(arguments: [(false, true), (true, true), (false, false), (true, false)])
+    func olderBackup_NeverRemovesOrTurnsBackAnythingHere(encrypts: Bool, newList: Bool) async throws {
+        let first = device(encrypts)
+        first.store.items.value = ["a": contact("Ann")]
+        try await first.start()
+        let backup = server.backUp()
+        first.store.items.change {
+            $0["a"] = contact("Anne")
+            $0["b"] = contact("Bob")
+            $0["c"] = contact("Cat")
+        }
+        try await first.sync()
+        // The position passes this device's own changes at the next look. Until then only a new list tells of a restore.
+        try await first.sync()
+        let ids = Set(server.records.value.keys)
+        server.restore(backup, newList: newList)
+
+        let result = try await first.sync()
+
+        #expect(result.sent == 3 && result.received == 0)
+        #expect(Set(first.contacts) == [contact("Anne"), contact("Bob"), contact("Cat")])
+        #expect(Set(server.records.value.keys) == ids)
+        #expect(try opened(first) == Set(first.contacts))
+    }
+
+    @Test(arguments: [false, true])
+    func restoredDeleteOlderThanThisRecord_DoesNotRemoveIt(encrypts: Bool) async throws {
+        let first = device(encrypts)
+        first.store.items.value = ["a": contact("Ann")]
+        try await first.start()
+        let id = try #require(server.records.value.keys.first)
+        let vault = try encrypts
+            ? FixedVaults(files: DiskLocalFileAccessor(root: first.folder.url)).current()
+            : PlainVaults(files: DiskLocalFileAccessor(root: first.folder.url)).current()
+        server.elsewhere(id, nil, at: Sample.now, vault: vault)
+        server.list.value += "+"
+
+        _ = try await first.sync()
+
+        #expect(first.contacts == [contact("Ann")])
+        #expect(try opened(first) == [contact("Ann")])
+    }
+
+    @Test func deleteLaterThanThisRecord_StaysOnTheServerAndTheRecordStaysHere() async throws {
+        let first = device(false)
+        first.store.items.value = ["a": contact("Ann")]
+        try await first.start()
+        server.elsewhere(try #require(server.records.value.keys.first), nil, at: Sample.now.addingTimeInterval(600))
+        server.list.value += "+"
+
+        #expect(try await first.sync() == SyncResult())
+
+        #expect(first.contacts == [contact("Ann")] && server.live.isEmpty)
+    }
+
+    /// As kept by a build from before lists, also after sync was off and the position went back to the start.
+    @Test(arguments: [Int64(0), 40])
+    func keptWithoutAList_AgainstAnEmptiedServer_SendsEverything(cursor: Int64) async throws {
+        let first = device(false)
+        first.store.items.value = ["a": contact("Ann")]
+        try await first.start()
+        var state = try first.states.load(.contacts)
+        state.list = nil
+        state.cursor = cursor
+        try first.states.save(state, .contacts)
+        server.restore(newList: false)
+
+        #expect(try await first.sync().sent == 1)
+        #expect(server.live == [contact("Ann")])
+    }
+
+    @Test func deletedHere_AndNotOnTheServer_IsJustForgotten() async throws {
+        let first = device(false)
+        first.store.items.value = ["a": contact("Ann")]
+        try await first.start()
+        first.store.items.value = [:]
+        server.restore()
+
+        #expect(try await first.sync() == SyncResult())
+        #expect(try first.states.load(.contacts).links.isEmpty)
+    }
+
+    @Test func checkCutShort_IsMadeAgain() async throws {
+        let first = device(false), second = device(false)
+        first.store.items.value = ["a": contact("Ann")]
+        try await first.start()
+        try await second.start()
+        // A later change elsewhere, which this device has to write down.
+        server.elsewhere(try #require(server.records.value.keys.first), contact("Anne"), at: Sample.now.addingTimeInterval(600))
+        server.list.value += "+"
+        second.store.unwritable.value = true
+        await #expect(throws: SanctuaryError.deviceStorage) { try await second.sync() }
+        #expect(try second.states.load(.contacts).list == nil)
+
+        second.store.unwritable.value = false
+        #expect(try await second.sync().received == 1)
+        #expect(second.contacts == [contact("Anne")])
+        #expect(try second.states.load(.contacts).list == server.list.value)
+    }
+
+    @Test func preview_AfterAReset_CountsWhatWouldBeSentAgain() async throws {
+        let first = device(false)
+        first.store.items.value = ["a": contact("Ann")]
+        try await first.start()
+        try first.manager.turnOff()
+        server.restore()
+
+        #expect(try await first.manager.preview().toServer == 1)
+    }
+}
+
+/// A record whose content the server has lost or damaged never changes or removes anything here.
+@Suite struct SyncMissingContentTests {
+    private let server = FakeRecordServer()
+
+    private func paired(_ encrypts: Bool) async throws -> (Device, UUID) {
+        var device = Device(server: server)
+        device.encrypts = encrypts
+        device.store.items.value = ["a": contact("Ann")]
+        try await device.start()
+        // The position passes this device's own record.
+        try await device.sync()
+        return (device, try #require(server.records.value.keys.first))
+    }
+
+    @Test(arguments: [false, true])
+    func missingContent_LeavesThisDeviceAloneAndGetsTheCopyBack(encrypts: Bool) async throws {
+        let (device, id) = try await paired(encrypts)
+        server.damage(id, content: Data(), missing: true)
+        // As after a restore, which has the whole list read again.
+        server.list.value += "+"
+
+        let result = try await device.sync()
+
+        #expect(result.sent == 1 && result.received == 0 && result.failed == 0)
+        #expect(device.contacts == [contact("Ann")])
+        #expect(server.records.value[id]?.content.isEmpty == false)
+        #expect(try await device.sync() == SyncResult())
+    }
+
+    @Test(arguments: [false, true])
+    func emptyRecordNewToThisDevice_IsIgnored(encrypts: Bool) async throws {
+        let (first, id) = try await paired(encrypts)
+        var second = Device(server: server)
+        second.encrypts = first.encrypts
+        server.damage(id, content: Data(), missing: true)
+
+        try await second.start()
+
+        #expect(second.contacts.isEmpty && server.records.value[id]?.content.isEmpty == true)
+    }
+
+    @Test(arguments: [(false, false), (true, false), (false, true), (true, true)])
+    func deletedRecordWithoutGoodContent_RemovesNothing(encrypts: Bool, damaged: Bool) async throws {
+        let (device, id) = try await paired(encrypts)
+        let vault = try encrypts
+            ? FixedVaults(files: DiskLocalFileAccessor(root: device.folder.url)).current()
+            : PlainVaults(files: DiskLocalFileAccessor(root: device.folder.url)).current()
+        server.elsewhere(id, nil, at: Sample.now.addingTimeInterval(600), vault: vault)
+        server.damage(id, content: damaged ? Data("junk".utf8) : Data(), missing: !damaged)
+
+        try await device.sync()
+        server.list.value += "+"
+        try await device.sync()
+
+        #expect(device.contacts == [contact("Ann")])
+    }
+
+    @Test(arguments: [false, true])
+    func erasedDelete_IsStillCarriedOut(encrypts: Bool) async throws {
+        let (device, id) = try await paired(encrypts)
+        let vault = try encrypts
+            ? FixedVaults(files: DiskLocalFileAccessor(root: device.folder.url)).current()
+            : PlainVaults(files: DiskLocalFileAccessor(root: device.folder.url)).current()
+        server.elsewhere(id, nil, at: Sample.now.addingTimeInterval(600), vault: vault)
+        server.damage(id, content: Data())
+
+        try await device.sync()
+
+        #expect(device.contacts.isEmpty)
     }
 }

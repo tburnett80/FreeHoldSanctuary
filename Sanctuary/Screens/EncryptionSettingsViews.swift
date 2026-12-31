@@ -11,7 +11,7 @@ struct EncryptionSettingsSection: View {
         Section {
             LabeledContent("Encryption", value: model.isEncrypted ? "On" : "Off")
             if let change = model.change, needsAttention(change) {
-                NavigationLink(title(change.progress.state)) {
+                NavigationLink(EncryptionModel.title(of: change.progress.state)) {
                     KeyChangeView(model: model)
                 }
             }
@@ -56,15 +56,6 @@ struct EncryptionSettingsSection: View {
 
     private func needsAttention(_ change: KeyChange) -> Bool {
         change.progress.isUnderWay || !change.progress.failed.isEmpty || change.others != nil
-    }
-
-    private func title(_ state: KeyChangeProgress.State) -> String {
-        switch state {
-        case .converting, .signing: "Encrypting your backup"
-        case .replacing: "Replacing your key"
-        case .cancelling: "Going back to your old key"
-        case .on, .off: "Items that need your attention"
-        }
     }
 }
 
@@ -159,6 +150,7 @@ private struct KeyChangeView: View {
             if let change = model.change {
                 progress(change)
                 if change.needsSigningConsent { consent }
+                if EncryptionModel.isFinished(change) { finished }
                 items(
                     change.progress.failed + change.unverified,
                     footer: "These could not be encrypted or did not pass their check. If one still opens in your "
@@ -179,7 +171,7 @@ private struct KeyChangeView: View {
                 Section { Button("Try again") { Task { await model.follow() } } }
             }
         }
-        .navigationTitle("Encryption")
+        .navigationTitle(title)
         .disabled(model.isWorking)
         .task { await model.follow() }
         .confirmationDialog(
@@ -189,6 +181,19 @@ private struct KeyChangeView: View {
             Button("Delete for good", role: .destructive) { Task { await model.erase(item) } }
         } message: { item in
             Text(message(item))
+        }
+    }
+
+    private var title: String {
+        guard let change = model.change else { return "Encryption change" }
+        return EncryptionModel.isFinished(change) ? "All done" : EncryptionModel.title(of: change.progress.state)
+    }
+
+    private var finished: some View {
+        Section {
+            Text("The change to your encryption is finished, and nothing needs your attention.")
+        } footer: {
+            Text("Go back to Settings. There is nothing else to do here.")
         }
     }
 
@@ -223,7 +228,8 @@ private struct KeyChangeView: View {
                 Text(
                     change.progress.error != nil
                         ? "The server's storage is full, so it has stopped. Ask whoever runs it to make room."
-                        : "Keep your old key until this is finished. You can leave this screen.")
+                        : (change.progress.state == .replacing ? "Keep your old key until this is finished. " : "")
+                            + "You can leave this screen.")
             }
         }
     }

@@ -92,12 +92,32 @@ public struct BackupSettings: Codable, Equatable, Sendable {
     public var includesVideos: Bool
     /// When everything was last on the server.
     public var lastBackup: Date?
+    /// How the items stood when a run last counted them, to be shown until one does so again.
+    public var lastTotals: BackupTotals?
 
     public init(isOn: Bool = false, wifiOnly: Bool = true, includesVideos: Bool = true) {
         self.isOn = isOn
         self.wifiOnly = wifiOnly
         self.includesVideos = includesVideos
     }
+}
+
+/// How many items a run found in each state. None counts as being sent, as this is kept for when nothing is.
+public struct BackupTotals: Codable, Equatable, Sendable {
+    public var backedUp: Int
+    public var waiting: Int
+    public var failed: Int
+    /// When they were counted.
+    public var at: Date
+
+    public init(backedUp: Int, waiting: Int, failed: Int, at: Date) {
+        self.backedUp = backedUp
+        self.waiting = waiting
+        self.failed = failed
+        self.at = at
+    }
+
+    public var total: Int { backedUp + waiting + failed }
 }
 
 /// One photo or video, as far as backup is concerned.

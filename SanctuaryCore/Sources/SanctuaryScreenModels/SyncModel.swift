@@ -19,14 +19,17 @@ public final class SyncModel {
 
     private let manager: any SyncManager
     private let onSignInExpired: @MainActor () -> Void
+    private let onAccountChanged: @MainActor () -> Void
 
     /// Returns once it is known that sending is right.
     private let confirm: @MainActor () async throws -> Void
 
     public init(
         kind: SyncKind, manager: any SyncManager, confirm: @escaping @MainActor () async throws -> Void = {},
+        onAccountChanged: @escaping @MainActor () -> Void = {},
         onSignInExpired: @escaping @MainActor () -> Void
     ) {
+        self.onAccountChanged = onAccountChanged
         self.confirm = confirm
         self.kind = kind
         self.manager = manager
@@ -100,6 +103,8 @@ public final class SyncModel {
             try await action()
         } catch SanctuaryError.signInExpired {
             onSignInExpired()
+        } catch where isAboutTheAccount(error) {
+            onAccountChanged()
         } catch {
             message = errorText(for: error)
         }

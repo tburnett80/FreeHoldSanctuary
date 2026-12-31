@@ -295,6 +295,36 @@ private final class FakeAccountKeys: AccountKeyAccessor {
         server.answer.value = .success(.key(key.publicKey))
     }
 
+    private func manager(signedInAs user: String) -> DefaultEncryptionManager {
+        var tokens = Sample.account().tokens
+        tokens = Tokens(
+            accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, expiresAt: tokens.expiresAt,
+            identity: user)
+        return DefaultEncryptionManager(
+            accessTokens: FakeAccess(), accountKeys: server, remoteFiles: files,
+            accounts: FakeAccounts(Account(connection: Sample.connection, tokens: tokens)), keys: keys,
+            crypto: ToyCrypto(), backups: DefaultKeyBackupEngine(crypto: ToyCrypto(), workFactor: 4))
+    }
+
+    @Test func keptKey_IsOfferedOnlyToTheUserWhoHadIt() async throws {
+        let key = try manager.newKey()
+        try turnOn(key)
+        _ = try await manager(signedInAs: "ann").status()
+        // Signed out, and the server set up anew.
+        try keys.forget(Sample.server)
+        server.answer.value = .success(.none)
+        files.pages.value = [RemoteFilePage(files: [], next: nil)]
+
+        #expect(try await manager(signedInAs: "ann").status() == .undecided)
+        #expect(try manager(signedInAs: "ann").keptKey() == key.identity)
+        #expect(try manager(signedInAs: "bob").keptKey() == nil)
+        #expect(try manager.keptKey() == nil)
+        #expect(choice == nil)
+
+        try keys.removeIdentity(for: key.publicKey)
+        #expect(try manager(signedInAs: "ann").keptKey() == nil)
+    }
+
     @Test func status_NewAccount_IsUndecided() async throws {
         files.pages.value = [RemoteFilePage(files: [], next: nil)]
         #expect(try await manager.status() == .undecided)

@@ -17,6 +17,8 @@ public final class AppModel {
     public private(set) var isSigningInAgain = false
 
     private let accounts: any AccountManager
+    /// Called while the account is still there, to end what is being done for it.
+    public var willSignOut: @MainActor () -> Void = {}
 
     public init(accounts: any AccountManager) {
         self.accounts = accounts
@@ -54,6 +56,7 @@ public final class AppModel {
 
     public func signOut() async {
         guard let old = server else { return }
+        willSignOut()
         do {
             try await accounts.signOut()
             isSettingUp = false

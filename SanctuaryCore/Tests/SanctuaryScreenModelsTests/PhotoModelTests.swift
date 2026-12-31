@@ -111,12 +111,15 @@ private struct Setup {
 
     init(
         on: Bool = false, retryAfter: Duration = .seconds(3600),
-        confirm: @escaping @MainActor () async throws -> Void = {}
+        confirm: @escaping @MainActor () async throws -> Void = {},
+        onAccountChanged: @escaping @MainActor () -> Void = {}, kept: BackupTotals? = nil
     ) {
-        settings = FakeSettings(BackupSettings(isOn: on))
+        var saved = BackupSettings(isOn: on)
+        saved.lastTotals = kept
+        settings = FakeSettings(saved)
         model = PhotoBackupModel(
             backup: backup, photos: photos, settings: settings, network: connection, retryAfter: retryAfter,
-            now: { Date(timeIntervalSince1970: 50) }, confirm: confirm
+            now: { Date(timeIntervalSince1970: 50) }, confirm: confirm, onAccountChanged: onAccountChanged
         ) { [signedOut] in
             signedOut.value = true
         }
@@ -326,7 +329,8 @@ struct PhotoBackupModelTests {
 
         #expect(setup.model.state == .stopped)
         #expect(setup.signedOut.value == (error == .signInExpired))
-        #expect((setup.model.message != nil) == (error != .signInExpired))
+        // Said on the screen, never as an alert: nobody has to have asked for the run.
+        #expect(setup.model.message == nil && (setup.model.problem != nil) == (error != .signInExpired))
     }
 }
 
@@ -399,6 +403,67 @@ private func photo(_ month: String?, at time: Double?) -> RemoteFile {
     RemoteFile(
         id: UUID(), name: "a.jpg", contentType: "image/jpeg", sizeBytes: 1, sha256: Data(), uploadedAt: Date(),
         takenAt: time.map(Date.init(timeIntervalSince1970:)), takenMonth: month)
+}
+
+@MainActor
+@Suite struct AccountAnswerTests {
+    @Test(arguments: [
+        SanctuaryError.accountPending, .accountDeclined, .accountRemoved, .encryptionRequired,
+        .encryptionKeyMissingOnServer, .encryptionNotSetUp,
+    ])
+    func backup_AccountRefused_KeepsNoMessageAndAsksAgain(error: SanctuaryError) async {
+        let asked = Box(0)
+        let setup = Setup(on: true, onAccountChanged: { asked.value += 1 })
+        setup.backup.result.value = .failure(error)
+
+        setup.model.appeared()
+        await setup.model.finished()
+
+        #expect(asked.value == 1 && setup.model.message == nil && setup.model.state == .stopped)
+    }
+
+    @Test(arguments: [SanctuaryError.serverFailed(status: 503), .serverFailed(status: 429), .listReset])
+    func backup_PassingProblem_IsSaidOnTheScreenAndTriedAgain(error: SanctuaryError) async {
+        let setup = Setup(on: true, retryAfter: .milliseconds(5))
+        setup.backup.result.value = .failure(error)
+
+        setup.model.appeared()
+        await setup.model.finished()
+        #expect(setup.model.message == nil && setup.model.passingProblem == passingText(for: error))
+
+        setup.backup.result.value = .success(.finished)
+        #expect(await soon { setup.model.state == .upToDate })
+        #expect(setup.model.passingProblem == nil)
+    }
+
+    @Test func backup_NextRun_DropsTheOldProblem() async {
+        let setup = Setup(on: true)
+        setup.backup.result.value = .failure(.serverStorageFull)
+        setup.model.appeared()
+        await setup.model.finished()
+        #expect(setup.model.problem != nil)
+
+        setup.backup.result.value = .success(.finished)
+        setup.model.resume()
+
+        #expect(setup.model.problem == nil)
+    }
+
+    @Test func library_AccountRefused_ShowsNoMessageAndAsksAgain() async {
+        let files = FakeList()
+        files.stored.value = .failure(.accountPending)
+        let asked = Box(0)
+        let backup = FakePhotoBackup()
+        backup.removeError.value = .accountRemoved
+        let model = PhotoLibraryModel(
+            library: files, restores: FakeRestores(), backup: backup, device: FakeDevice(), photos: FakeLibrary(),
+            folding: FakeFolding(), onAccountChanged: { asked.value += 1 }, onSignInExpired: {})
+
+        await model.load()
+        await model.loadDeleted()
+
+        #expect(asked.value == 2 && model.message == nil && model.problem == nil)
+    }
 }
 
 @MainActor
@@ -725,6 +790,75 @@ struct PhotoLibraryModelTests {
 
         files.stored.value = .failure(.serverFailed(status: 500))
         await model.load()
-        #expect(model.message == errorText(for: SanctuaryError.serverFailed(status: 500)) && !model.isCurrent)
+        #expect(model.problem == "The server has a problem (500)." && !model.isCurrent)
+
+        files.stored.value = .success([])
+        await model.load()
+        #expect(model.problem == nil)
+    }
+}
+
+@MainActor
+@Suite struct BackupTotalsTests {
+    private let kept = BackupTotals(backedUp: 4, waiting: 2, failed: 1, at: Date(timeIntervalSince1970: 10))
+
+    @Test func totals_ServerNotReachedSinceStarting_AreTheKeptOnes() async {
+        let setup = Setup(on: true, kept: kept)
+        setup.backup.result.value = .failure(.unreachable)
+
+        setup.model.resume()
+        await setup.model.finished()
+
+        #expect(!setup.model.isCounted && setup.model.totals == kept)
+        #expect(BackupCategory.allCases.map(setup.model.count) == [1, 2, 0, 4])
+        #expect(setup.settings.load().lastTotals == kept)
+    }
+
+    @Test func totals_NeverCounted_AreNotKnown() {
+        let setup = Setup()
+
+        #expect(setup.model.totals == nil)
+        #expect(BackupCategory.allCases.allSatisfy { setup.model.count($0) == nil })
+    }
+
+    @Test func totals_Counted_ReplaceTheKeptOnesAndAreKept() async {
+        let setup = Setup(on: true, kept: kept)
+        setup.backup.report.value = [
+            .planned([entry("a", .backedUp), entry("b", .waiting)]), .changed(id: "b", .uploading),
+        ]
+        setup.backup.result.value = .success(.finished)
+
+        setup.model.resume()
+        await setup.model.finished()
+
+        let counted = BackupTotals(backedUp: 1, waiting: 1, failed: 0, at: Date(timeIntervalSince1970: 50))
+        #expect(setup.model.isCounted && setup.model.totals == counted)
+        #expect(setup.settings.load().lastTotals == counted)
+    }
+
+    @Test func count_ConnectionLostWhileSending_ShowsNothingAsUploading() async {
+        let setup = Setup(on: true)
+        setup.backup.report.value = [.planned([entry("a", .waiting)]), .changed(id: "a", .uploading), .waiting(seconds: 5)]
+        setup.backup.hangs.value = true
+        setup.model.category = .uploading
+        setup.model.resume()
+        #expect(await soon { setup.model.status.retryingIn != nil })
+
+        #expect(setup.model.count(.uploading) == 0 && setup.model.count(.waiting) == 1)
+        #expect(setup.model.shown.isEmpty)
+        setup.model.category = .waiting
+        #expect(setup.model.shown.map(\.id) == ["a"])
+        setup.model.pause()
+    }
+
+    @Test func stop_Running_EndsItAndDoesNotStartAgain() {
+        let setup = Setup(on: true)
+        setup.backup.hangs.value = true
+        setup.model.resume()
+
+        setup.model.stop()
+        setup.model.appeared()
+
+        #expect(setup.model.state == .paused)
     }
 }

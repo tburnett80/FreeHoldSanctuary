@@ -88,6 +88,19 @@ private final class FakeSync: SyncManager, @unchecked Sendable {
         #expect(!model.isOn && model.result == nil)
     }
 
+    @Test func sync_AccountRefused_ShowsNoMessageAndAsksAgain() async {
+        var asked = 0
+        let model = SyncModel(
+            kind: .contacts, manager: manager, confirm: { throw SanctuaryError.accountPending },
+            onAccountChanged: { asked += 1 }, onSignInExpired: {})
+
+        await model.loadDeleted()
+        await model.prepare()
+        await model.turnOn()
+
+        #expect(model.message == nil && asked > 0)
+    }
+
     @Test func deleted_Restored_LeavesTheList() async {
         manager.on = true
         let model = model()

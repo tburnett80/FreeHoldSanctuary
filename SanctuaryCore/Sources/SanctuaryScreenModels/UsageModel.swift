@@ -11,8 +11,13 @@ public final class UsageModel {
 
     private let manager: any UsageManager
     private let onSignInExpired: @MainActor () -> Void
+    private let onAccountChanged: @MainActor () -> Void
 
-    public init(manager: any UsageManager, onSignInExpired: @escaping @MainActor () -> Void) {
+    public init(
+        manager: any UsageManager, onAccountChanged: @escaping @MainActor () -> Void = {},
+        onSignInExpired: @escaping @MainActor () -> Void
+    ) {
+        self.onAccountChanged = onAccountChanged
         self.manager = manager
         self.onSignInExpired = onSignInExpired
     }
@@ -45,6 +50,8 @@ public final class UsageModel {
             try await action()
         } catch SanctuaryError.signInExpired {
             onSignInExpired()
+        } catch where isAboutTheAccount(error) {
+            onAccountChanged()
         } catch {
             message = errorText(for: error)
         }

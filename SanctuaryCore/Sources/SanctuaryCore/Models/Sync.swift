@@ -39,11 +39,15 @@ public struct SyncRecord: Equatable, Sendable {
     public var deleteCode: String?
     /// Of the content as the server stored it, in hex. Nil for an encrypted record, whose code says more.
     public var contentSha256: String?
+    /// The server has the record and no longer its content.
+    public var contentMissing: Bool
 
     public init(
         id: UUID, version: Int64, editedAt: Date, content: Data, deletedAt: Date? = nil, contentEditedAt: Date? = nil,
-        key: String? = nil, code: String? = nil, deleteCode: String? = nil, contentSha256: String? = nil
+        key: String? = nil, code: String? = nil, deleteCode: String? = nil, contentSha256: String? = nil,
+        contentMissing: Bool = false
     ) {
+        self.contentMissing = contentMissing
         self.contentSha256 = contentSha256
         self.contentEditedAt = contentEditedAt ?? editedAt
         self.key = key
@@ -81,6 +85,8 @@ public struct SyncState: Codable, Equatable, Sendable {
     public var isOn = false
     /// Where the next look at the server's changes starts.
     public var cursor: Int64 = 0
+    /// Which list on the server the position and the links are about. The server changes it when it has lost changes.
+    public var list: String?
     public var links: [UUID: SyncLink] = [:]
 
     public init() {}

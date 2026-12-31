@@ -24,10 +24,10 @@ private let id = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
 
     @Test func changes_Page_IsRead() async throws {
         let seen = Shared("")
-        let (accessor, server) = accessor(200, #"{"records":[\#(record)],"next":7,"more":true}"#, seen: seen)
-        let page = try await accessor.changes(.contacts, after: 3, on: server, accessToken: "t", unmeteredOnly: true)
-        #expect(seen.value == "GET /base/api/v1/sync/contacts after=3")
-        #expect(page.next == 7 && page.more)
+        let (accessor, server) = accessor(200, #"{"list":"l1","records":[\#(record)],"next":7,"more":true}"#, seen: seen)
+        let page = try await accessor.changes(.contacts, list: "l1", after: 3, on: server, accessToken: "t", unmeteredOnly: true)
+        #expect(seen.value == "GET /base/api/v1/sync/contacts list=l1&after=3")
+        #expect(page.list == "l1" && page.next == 7 && page.more)
         #expect(page.records.map(\.id) == [id] && page.records[0].content == Data("hi".utf8))
         #expect(page.records[0].deletedAt == nil)
     }
@@ -96,12 +96,12 @@ private let id = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
         (403, #"{"code":"access_removed"}"#, .accountRemoved),
         (404, #"{"code":"record_not_found"}"#, .fileNotFound), (404, "", .syncNotSupported),
         (507, #"{"code":"user_limit_reached"}"#, .userLimitReached(limitBytes: nil)), (413, "{}", .recordTooLarge),
-        (500, "", .serverFailed(status: 500)),
+        (500, "", .serverFailed(status: 500)), (409, #"{"code":"list_reset"}"#, .listReset),
     ])
     func refusals_AreNamed(status: Int, body: String, error: SanctuaryError) async {
         let (accessor, server) = accessor(status, body)
         await #expect(throws: error) {
-            _ = try await accessor.changes(.contacts, after: 0, on: server, accessToken: "t", unmeteredOnly: true)
+            _ = try await accessor.changes(.contacts, list: nil, after: 0, on: server, accessToken: "t", unmeteredOnly: true)
         }
         await #expect(throws: error) {
             _ = try await accessor.delete(
@@ -110,11 +110,30 @@ private let id = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
         }
     }
 
+    @Test func changes_FromAServerWithoutLists_SaysItIsOutOfDate() async {
+        let (accessor, server) = accessor(200, #"{"records":[],"next":0,"more":false}"#)
+        await #expect(throws: SanctuaryError.serverOutOfDate) {
+            _ = try await accessor.changes(.contacts, list: nil, after: 0, on: server, accessToken: "t", unmeteredOnly: true)
+        }
+    }
+
     @Test func changes_Nonsense_IsNotAFreeHoldServer() async {
         let (accessor, server) = accessor(200, "<html>")
         await #expect(throws: SanctuaryError.notAFreeHoldServer) {
-            _ = try await accessor.changes(.contacts, after: 0, on: server, accessToken: "t", unmeteredOnly: true)
+            _ = try await accessor.changes(.contacts, list: nil, after: 0, on: server, accessToken: "t", unmeteredOnly: true)
         }
+    }
+
+    @Test func changes_ContentTheServerHasLost_IsMarked() async throws {
+        let id = UUID()
+        let body = #"{"list":"l","records":[{"id":"\#(id.uuidString)","version":1,"#
+            + #""editedAt":"2026-12-30T10:00:00+00:00","content":null,"contentMissing":true}],"next":1,"more":false}"#
+        let (accessor, server) = accessor(200, body)
+
+        let page = try await accessor.changes(
+            .contacts, list: nil, after: 0, on: server, accessToken: "a", unmeteredOnly: false)
+
+        #expect(page.records.first?.contentMissing == true && page.records.first?.content == Data())
     }
 }
 

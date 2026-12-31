@@ -9,6 +9,7 @@ import Testing
     private let keys = FakeKeys()
     private let setup = FakeSetup()
     private let store = TestLibrary.store()
+    private let backupSettings = MemoryBackupSettings()
 
     private func manager(servers: FakeServers = FakeServers(), page: FakePage = FakePage())
         -> DefaultAccountManager
@@ -21,7 +22,7 @@ import Testing
                 accounts: accounts, providers: providers, addresses: addresses, now: { Sample.now }),
             keys: keys,
             syncStates: DiskSyncStateAccessor(folder: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)),
-            setup: setup, library: store)
+            setup: setup, library: store, backupSettings: backupSettings)
     }
 
     @Test func signIn_Succeeds_RemembersTheAccount() async throws {
@@ -51,6 +52,18 @@ import Testing
         _ = try await manager().signIn(to: "freehold.test")
         try await manager().signOut()
         #expect(!manager().isSettingUp())
+    }
+
+    @Test func signOut_Always_ForgetsTheCountsAndKeepsTheChoices() async throws {
+        _ = try await manager().signIn(to: "freehold.test")
+        var settings = BackupSettings(isOn: true, wifiOnly: false)
+        settings.lastBackup = Sample.now
+        settings.lastTotals = BackupTotals(backedUp: 3, waiting: 1, failed: 0, at: Sample.now)
+        backupSettings.save(settings)
+
+        try await manager().signOut()
+
+        #expect(backupSettings.load() == BackupSettings(isOn: true, wifiOnly: false))
     }
 
     @Test func signIn_Cancelled_ChangesNothing() async {

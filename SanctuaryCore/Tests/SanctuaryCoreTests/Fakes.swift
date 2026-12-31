@@ -264,6 +264,11 @@ final class FakeKeys: KeyAccessor {
     func identity(for publicKey: String) throws -> String? { identities.value[publicKey] }
     func save(identity: String, for publicKey: String) throws { identities.change { $0[publicKey] = identity } }
     func removeIdentity(for publicKey: String) throws { identities.change { $0[publicKey] = nil } }
+    let userKeys = Shared<[String: String]>([:])
+    func userKey(for server: URL, user: String) throws -> String? { userKeys.value["\(server)|\(user)"] }
+    func saveUserKey(_ publicKey: String, for server: URL, user: String) throws {
+        userKeys.change { $0["\(server)|\(user)"] = publicKey }
+    }
     let previous = Shared<[URL: String]>([:])
     let started = Shared<[URL: String]>([:])
     func previousKey(for server: URL) throws -> String? { previous.value[server] }
@@ -278,4 +283,11 @@ final class FakeSetup: SetupAccessor {
     let pending = Shared(false)
     func isPending() -> Bool { pending.value }
     func setPending(_ value: Bool) { pending.change { $0 = value } }
+}
+
+final class MemoryBackupSettings: BackupSettingsAccessor {
+    let saved: Shared<BackupSettings>
+    init(_ settings: BackupSettings = BackupSettings()) { saved = Shared(settings) }
+    func load() -> BackupSettings { saved.value }
+    func save(_ settings: BackupSettings) { saved.change { $0 = settings } }
 }

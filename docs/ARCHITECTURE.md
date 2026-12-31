@@ -54,7 +54,7 @@ Settled once per account, right after signing in, and nothing is sent before it 
 
 `KeyChangeManager` does both without a file passing through the device. To turn encryption on, it sends a content tag for each stored file and the server encrypts what it has. The server cannot make codes, so the app then puts them on the thumbnails and records the server made. It does that only for a conversion it asked for itself, once; asked at any other time, it signs nothing unless the user says they turned encryption on themselves. To replace the key, the app re-locks each item's file key to the new key (`RekeyEngine`), after checking it against the old one. What does not check out is left as it is and shown to the user, who alone can delete it. The old key is kept until the swap is done, and the swap can be cancelled until then.
 
-The private key is in the Keychain, on this device only, and stays there after signing out. The user's backup of it is a text file `age` reads: `age --decrypt --identity key.txt`.
+The private key is in the Keychain, on this device only, and stays there after signing out. The public key each signed-in user last used is noted beside it, so that when a server has no key for that user's empty account, the app can offer it. It is used only when chosen. The user's backup of it is a text file `age` reads: `age --decrypt --identity key.txt`.
 
 ## Contacts and calendar
 
@@ -64,6 +64,8 @@ The private key is in the Keychain, on this device only, and stays there after s
 - A state file links server records with local ones and remembers each local record's hash, which is how a change here is seen. iOS does not say when a contact changed, so a change counts as made when it is sent.
 - Changed on both sides: the last to sync wins, and the version it replaced goes to Recently deleted. Changed on one side and deleted on the other: it is kept.
 - Sync needs full access, and many deletes at once are held until the user agrees, so lost access or an emptied store does not delete everything.
+- The position is kept with the ID of the server's list. When the server answers `list_reset`, because it lost its data or was restored from a backup, or when links are kept without an ID, the whole list is read and each pair is checked: what the server lacks, or has an older version of, is sent again under the same ID. Nothing on the device is removed or put back to an older version. A record deleted on the device after the backup was made comes back.
+- A record without content, or with content that does not pass its check, never changes or removes anything on the device. When the server says it has lost the content of one that is not deleted, the device sends its own copy again. An erased delete has no content and is still carried out.
 - It runs when the app comes to the front. Signing out forgets the state.
 
 The server gives a SHA-256 of each unencrypted record's content. A record that does not match it arrived damaged: it is counted as failed, not saved, and asked for again at the next sync. An encrypted record's code already covers its content. Every record written is sent with the SHA-256 of its bytes, encrypted or not; when the server answers that they arrived damaged, they are sent again, up to three times.

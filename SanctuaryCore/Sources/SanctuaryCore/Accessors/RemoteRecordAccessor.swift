@@ -5,11 +5,13 @@ import FoundationNetworking
 #endif
 
 public struct RecordChanges: Equatable, Sendable {
+    public let list: String
     public let records: [SyncRecord]
     public let next: Int64
     public let more: Bool
 
-    public init(records: [SyncRecord], next: Int64, more: Bool) {
+    public init(list: String, records: [SyncRecord], next: Int64, more: Bool) {
+        self.list = list
         self.records = records
         self.next = next
         self.more = more
@@ -32,8 +34,9 @@ public struct ReplacedRecord: Equatable, Sendable {
 
 /// `unmeteredOnly` keeps a request off mobile data and personal hotspots.
 public protocol RemoteRecordAccessor: Sendable {
+    /// Throws `listReset` when the position is not one of the server's list, such as after it lost its data.
     func changes(
-        _ kind: SyncKind, after: Int64, on server: URL, accessToken: String, unmeteredOnly: Bool
+        _ kind: SyncKind, list: String?, after: Int64, on server: URL, accessToken: String, unmeteredOnly: Bool
     ) async throws -> RecordChanges
     /// The last to arrive wins. A version this one did not build on is kept as a replaced one.
     func put(
@@ -65,9 +68,11 @@ public struct HTTPRemoteRecordAccessor: RemoteRecordAccessor {
         let code: String?
         let deleteCode: String?
         let contentSha256: String?
+        let contentMissing: Bool?
     }
 
     private struct ChangesBody: Decodable {
+        let list: String?
         let records: [RecordBody]
         let next: Int64
         let more: Bool
@@ -87,7 +92,7 @@ public struct HTTPRemoteRecordAccessor: RemoteRecordAccessor {
         let id: UUID
         let editedAt: String
         let replacedAt: String
-        let content: Data
+        let content: Data?
         let key: String?
         let code: String?
         let contentSha256: String?
@@ -112,15 +117,21 @@ public struct HTTPRemoteRecordAccessor: RemoteRecordAccessor {
     }
 
     public func changes(
-        _ kind: SyncKind, after: Int64, on server: URL, accessToken: String, unmeteredOnly: Bool
+        _ kind: SyncKind, list: String?, after: Int64, on server: URL, accessToken: String, unmeteredOnly: Bool
     ) async throws -> RecordChanges {
-        let address = Self.address(kind, server).appending(queryItems: [URLQueryItem(name: "after", value: "\(after)")])
+        var query = [URLQueryItem(name: "after", value: "\(after)")]
+        if let list {
+            query.insert(URLQueryItem(name: "list", value: list), at: 0)
+        }
+        let address = Self.address(kind, server).appending(queryItems: query)
         let (data, status) = try await http.data(for: Self.request(address, accessToken, unmeteredOnly))
         guard status == 200 else { throw Self.error(status, data) }
         guard let body = try? JSONDecoder().decode(ChangesBody.self, from: data) else {
             throw SanctuaryError.notAFreeHoldServer
         }
-        return RecordChanges(records: try body.records.map(Self.record), next: body.next, more: body.more)
+        // A server from before it could say that it had lost changes.
+        guard let current = body.list else { throw SanctuaryError.serverOutOfDate }
+        return RecordChanges(list: current, records: try body.records.map(Self.record), next: body.next, more: body.more)
     }
 
     public func put(
@@ -181,7 +192,7 @@ public struct HTTPRemoteRecordAccessor: RemoteRecordAccessor {
                 guard let edited = ServerDate.parse(body.editedAt), let replaced = ServerDate.parse(body.replacedAt)
                 else { throw SanctuaryError.notAFreeHoldServer }
                 let record = SyncRecord(
-                    id: body.id, version: 0, editedAt: edited, content: body.content, key: body.key, code: body.code,
+                    id: body.id, version: 0, editedAt: edited, content: body.content ?? Data(), key: body.key, code: body.code,
                     contentSha256: body.contentSha256)
                 found.append(ReplacedRecord(entryId: body.entryId, record: record, replacedAt: replaced))
             }
@@ -238,11 +249,13 @@ public struct HTTPRemoteRecordAccessor: RemoteRecordAccessor {
             id: body.id, version: body.version, editedAt: editedAt, content: body.content ?? Data(),
             deletedAt: body.deletedAt.flatMap(ServerDate.parse),
             contentEditedAt: body.contentEditedAt.flatMap(ServerDate.parse), key: body.key, code: body.code,
-            deleteCode: body.deleteCode, contentSha256: body.contentSha256)
+            deleteCode: body.deleteCode, contentSha256: body.contentSha256,
+            contentMissing: body.contentMissing ?? false)
     }
 
     private static func error(_ status: Int, _ data: Data) -> SanctuaryError {
         switch (status, (try? JSONDecoder().decode(ProblemBody.self, from: data))?.code) {
+        case (_, "list_reset"): .listReset
         case (_, "approval_pending"): .accountPending
         case (_, "access_declined"): .accountDeclined
         case (_, "access_removed"): .accountRemoved

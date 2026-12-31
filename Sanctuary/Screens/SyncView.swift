@@ -29,7 +29,7 @@ struct SyncView: View {
                 Section { Text(message).foregroundStyle(.red) }
             }
             if model.isWorking {
-                Section { ProgressView() }
+                Section { ProgressView("Comparing with the server…") }
             }
         }
         .disabled(model.isWorking)

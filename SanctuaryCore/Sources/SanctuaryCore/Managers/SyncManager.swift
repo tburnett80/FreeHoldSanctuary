@@ -61,9 +61,11 @@ public struct DefaultSyncManager: SyncManager {
         try await requireConnection()
         let vault = try vaults.current()
         let links = try states.load(kind).links
-        var (records, _) = try await changes(after: 0)
+        var records = try await changes().records
+        // Only what the server still has counts as paired: the rest is sent again.
+        let onServer = Set(records.map(\.id))
         records.removeAll { $0.deletedAt != nil || links[$0.id] != nil }
-        let linked = Set(links.values.map(\.localID))
+        let linked = Set(links.filter { onServer.contains($0.key) }.values.map(\.localID))
         var locals = try await store.records().filter { !linked.contains($0.id) }
 
         var preview = SyncPreview()
@@ -111,7 +113,7 @@ public struct DefaultSyncManager: SyncManager {
         state.cursor = 0
         if !merging.isEmpty {
             let vault = try vaults.current()
-            let (records, _) = try await changes(after: 0)
+            let records = try await changes().records
             let locals = Dictionary(try await store.records().map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             for match in merging {
                 guard let record = records.first(where: { $0.id == match.recordID }), record.deletedAt == nil,
@@ -134,7 +136,29 @@ public struct DefaultSyncManager: SyncManager {
         try await requireFullAccess()
         try await requireConnection()
         let vault = try vaults.current()
-        let (records, cursor) = try await changes(after: state.cursor)
+        // Links without a list are from before lists, and have to be checked against what the server has.
+        var isReset = state.list == nil && !state.links.isEmpty
+        var found: Pulled?
+        if !isReset {
+            do {
+                found = try await changes(list: state.list, after: state.cursor)
+            } catch SanctuaryError.listReset {
+                isReset = true
+            }
+        }
+        if isReset {
+            // Forgotten until the check is through, so that one that is cut short is made again.
+            state.list = nil
+            state.cursor = 0
+            try states.save(state, kind)
+        }
+        let pulled: Pulled
+        if let found {
+            pulled = found
+        } else {
+            pulled = try await changes()
+        }
+        var records = pulled.records
         var locals = Dictionary(try await store.records().map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var gone: Set<UUID> = []
         for (id, link) in state.links where locals[link.localID] == nil {
@@ -154,16 +178,37 @@ public struct DefaultSyncManager: SyncManager {
         var result = SyncResult()
         var complete = true
 
+        if isReset {
+            let paired = Set(state.links.keys)
+            try await reconcile(&state, with: records, &locals, &gone, vault, &result)
+            // What is left is new to this device.
+            records.removeAll { paired.contains($0.id) }
+        }
+
         // What changed on the server.
         for record in records {
             try Task.checkCancellation()
             let link = state.links[record.id]
+            // Content the server has lost changes nothing on this device. A copy kept here goes back to it, unless the
+            // record is a deleted one, which that would bring back.
+            if record.contentMissing {
+                if let link, locals[link.localID] != nil {
+                    state.links[record.id]?.version = record.version
+                    if record.deletedAt == nil {
+                        // Matches no content, so that the record is sent.
+                        state.links[record.id]?.hash = Data()
+                    }
+                }
+                continue
+            }
             if link?.version == record.version { continue }
             do {
                 if record.deletedAt != nil {
                     guard let link else { continue }
                     // A delete nobody with the key made, or one older than what is here, changes nothing.
                     guard vault.isSignedDelete(record, kind) else { throw SanctuaryError.notFromThisKey }
+                    // Nor does one whose content arrived damaged or cannot be read. An erased one has none.
+                    if !record.content.isEmpty { _ = try vault.openRecord(record, kind) }
                     if let seen = link.editedAt, record.editedAt < seen { throw SanctuaryError.notFromThisKey }
                     if let local = locals[link.localID], hash(local.content) != link.hash {
                         // Changed here since: keeping it is the least destructive.
@@ -220,6 +265,8 @@ public struct DefaultSyncManager: SyncManager {
             }
         }
 
+        state.list = pulled.list
+
         // What changed here.
         if !allowingManyDeletes {
             var held = gone.filter { id in
@@ -242,7 +289,8 @@ public struct DefaultSyncManager: SyncManager {
 
         for (id, local) in sending {
             try Task.checkCancellation()
-            let base = state.links[id]?.version
+            // Zero marks a record the server no longer has.
+            let base = state.links[id].flatMap { $0.version == 0 ? nil : $0.version }
             do {
                 let access = try await accessTokens.access()
                 // Whole seconds, so that the time signed and the time sent are the same.
@@ -274,7 +322,7 @@ public struct DefaultSyncManager: SyncManager {
         }
         // A change that could not be applied is asked for again.
         if complete {
-            state.cursor = cursor
+            state.cursor = pulled.cursor
         }
         try states.save(state, kind)
         return result
@@ -283,7 +331,7 @@ public struct DefaultSyncManager: SyncManager {
     public func deleted() async throws -> [DeletedRecord] {
         try await requireConnection()
         let vault = try vaults.current()
-        let removed = try await changes(after: 0).0.compactMap { record -> DeletedRecord? in
+        let removed = try await changes().records.compactMap { record -> DeletedRecord? in
             guard let deletedAt = record.deletedAt, !record.content.isEmpty,
                 let content = try? vault.openRecord(record, kind)
             else { return nil }
@@ -302,7 +350,7 @@ public struct DefaultSyncManager: SyncManager {
         try await requireConnection()
         let vault = try vaults.current()
         let id = record.replacedRecord ?? record.id
-        let current = try await changes(after: 0).0.first { $0.id == id }
+        let current = try await changes().records.first { $0.id == id }
         let stored: SyncRecord
         if record.replacedRecord != nil {
             guard let version = try await replacedRecords().first(where: { $0.entryId == record.id }) else {
@@ -330,6 +378,67 @@ public struct DefaultSyncManager: SyncManager {
         }
     }
 
+    /// Settles each pair after the server has lost changes. What it no longer has, or has an older version of, is sent
+    /// again. Nothing on this device is removed, and nothing is put back to what it was.
+    private func reconcile(
+        _ state: inout SyncState, with records: [SyncRecord], _ locals: inout [String: LocalRecord],
+        _ gone: inout Set<UUID>, _ vault: Vault, _ result: inout SyncResult
+    ) async throws {
+        let server = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        for (id, link) in state.links {
+            try Task.checkCancellation()
+            let record = server[id]
+            guard let local = locals[link.localID] else {
+                // Deleted here. That only has to be passed on when the server still has the record.
+                if let record, record.deletedAt == nil {
+                    state.links[id]?.version = record.version
+                } else {
+                    state.links[id] = nil
+                    gone.remove(id)
+                }
+                continue
+            }
+            var unsent = link
+            unsent.version = record?.version ?? 0
+            // Matches no content, so that the record is sent.
+            unsent.hash = Data()
+            guard let record else {
+                state.links[id] = unsent
+                continue
+            }
+            if record.deletedAt != nil {
+                if record.contentMissing {
+                    state.links[id]?.version = record.version
+                    continue
+                }
+                // A delete later than what is here stays on the server, and the record stays on this device.
+                if let seen = link.editedAt, record.editedAt > seen {
+                    state.links[id]?.version = record.version
+                } else {
+                    state.links[id] = unsent
+                }
+                continue
+            }
+            do {
+                let content = try vault.openRecord(record, kind)
+                if engine.match(local.content, content) == .identical {
+                    state.links[id] = pairing(local, record.version, record.contentEditedAt)
+                } else if hash(local.content) == link.hash, let seen = link.editedAt, record.contentEditedAt > seen {
+                    // Changed elsewhere since, and not here.
+                    let kept = try await store.update(local.id, to: content)
+                    state.links[id] = pairing(kept, record.version, record.contentEditedAt)
+                    locals[kept.id] = kept
+                    result.received += 1
+                } else {
+                    state.links[id] = unsent
+                }
+            } catch let error as SanctuaryError where Self.concernsOnlyThisRecord(error) {
+                // What the server has cannot be read, so this device's takes its place.
+                state.links[id] = unsent
+            }
+        }
+    }
+
     private func replacedRecords() async throws -> [ReplacedRecord] {
         let access = try await accessTokens.access()
         return try await remote.replaced(
@@ -353,23 +462,32 @@ public struct DefaultSyncManager: SyncManager {
         }
     }
 
-    /// Everything that changed, one entry for each record, and where to go on from.
-    private func changes(after: Int64) async throws -> ([SyncRecord], Int64) {
+    private struct Pulled {
+        let records: [SyncRecord]
+        let cursor: Int64
+        let list: String
+    }
+
+    /// Everything that changed, one entry for each record, and where to go on from. All of it when nothing is given.
+    private func changes(list: String? = nil, after: Int64 = 0) async throws -> Pulled {
         var records: [SyncRecord] = []
+        var list = list
         var cursor = after
         var more = true
         while more {
             let access = try await accessTokens.access()
             let page = try await remote.changes(
-                kind, after: cursor, on: access.server, accessToken: access.accessToken,
+                kind, list: list, after: cursor, on: access.server, accessToken: access.accessToken,
                 unmeteredOnly: rule.isUnmeteredOnly())
             records += page.records
             // A page that leads nowhere must not be asked for again.
             more = page.more && page.next > cursor
             cursor = page.next
+            list = page.list
         }
         let latest = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        return (latest.values.sorted { $0.version < $1.version }, cursor)
+        // The loop ran at least once, so there is a list.
+        return Pulled(records: latest.values.sorted { $0.version < $1.version }, cursor: cursor, list: list ?? "")
     }
 
     private func pairing(_ local: LocalRecord, _ version: Int64, _ editedAt: Date) -> SyncLink {

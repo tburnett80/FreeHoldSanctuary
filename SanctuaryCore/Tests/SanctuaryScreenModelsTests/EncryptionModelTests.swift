@@ -9,6 +9,8 @@ private final class FakeEncryption: EncryptionManager, @unchecked Sendable {
     var used: [String] = []
     var before: EncryptionStatus?
     var asked = 0
+    var kept: String?
+    func keptKey() throws -> String? { kept }
     static let key = NewKey(identity: "AGE-SECRET-KEY-1NEW", publicKey: "age1new")
 
     func status() async throws -> EncryptionStatus {
@@ -131,7 +133,7 @@ private func change(_ state: KeyChangeProgress.State, consent: Bool = false) -> 
 
         await model.load()
 
-        #expect(!model.isReady && model.isRefused && model.message != nil)
+        #expect(!model.isReady && model.hold == .removed && model.message != nil)
     }
 
     @Test func swapCancelledWhileMoving_ShowsNoErrorAndCarriesOn() async {
@@ -198,6 +200,33 @@ private func change(_ state: KeyChangeProgress.State, consent: Bool = false) -> 
         // Another password makes another backup, which has not been checked.
         model.password = "changed"
         #expect(model.backup == nil && !model.isBackupChecked)
+    }
+
+    @Test func keptKey_IsOfferedAndUsedOnlyWhenChosen() async {
+        encryption.kept = "AGE-SECRET-KEY-1KEPT"
+        let model = model
+
+        await model.load()
+        #expect(model.status == .undecided && model.hasKeptKey && encryption.used.isEmpty)
+
+        await model.useKeptKey()
+        #expect(encryption.used == ["on AGE-SECRET-KEY-1KEPT"] && model.status == .on(publicKey: "age1new"))
+    }
+
+    @Test func keptKey_NoneOnThisDevice_IsNotOffered() async {
+        let model = model
+
+        await model.load()
+        await model.useKeptKey()
+
+        #expect(!model.hasKeptKey && encryption.used.isEmpty)
+    }
+
+    @Test func change_IsFinishedOnlyWithNothingLeftToDecide() throws {
+        #expect(EncryptionModel.isFinished(KeyChange(progress: KeyChangeProgress(state: .on))))
+        #expect(!EncryptionModel.isFinished(KeyChange(progress: KeyChangeProgress(state: .signing))))
+        let item = KeyChangeProgress.FailedItem(type: .file, id: UUID(), reason: "missing")
+        #expect(!EncryptionModel.isFinished(KeyChange(progress: KeyChangeProgress(state: .on), unverified: [item])))
     }
 
     @Test func removeKey_AsksForItAgain() async {
@@ -276,13 +305,62 @@ private func change(_ state: KeyChangeProgress.State, consent: Bool = false) -> 
         #expect(model.isReady && !model.isEncrypted)
     }
 
-    @Test(arguments: [SanctuaryError.accountPending, .accountDeclined, .accountRemoved, .unreachable])
-    func load_Fails_SaysWhy(error: SanctuaryError) async {
+    @Test(arguments: [
+        (SanctuaryError.accountPending, EncryptionModel.Hold.waitingForApproval), (.accountDeclined, .declined),
+        (.accountRemoved, .removed), (.unreachable, .unreachable), (.serverOutOfDate, .serverOutOfDate),
+        (.encryptionKeyMissingOnServer, .keyMissingOnServer),
+        (.serverFailed(status: 500), .problem("The server has a problem (500).")),
+    ])
+    func load_Fails_SaysWhy(error: SanctuaryError, hold: EncryptionModel.Hold) async {
         encryption.answer = .failure(error)
         let model = model
         await model.load()
-        #expect(model.message == errorText(for: error) && !model.isReady)
-        #expect(model.isRefused == (error != .unreachable))
+        #expect(model.hold == hold && !model.isReady)
+
+        encryption.answer = .success(.off)
+        await model.load()
+        #expect(model.hold == nil && model.message == nil && model.isReady)
+    }
+
+    @Test func load_SetUpBeforeAndKeyLostByServer_HoldsTheApp() async {
+        encryption.before = .on(publicKey: "age1old")
+        encryption.answer = .failure(.encryptionKeyMissingOnServer)
+        let model = model
+
+        await model.load()
+
+        #expect(!model.isReady && model.hold == .keyMissingOnServer)
+    }
+
+    @Test func load_SetUpBeforeAndAPassingProblem_KeepsTheAppInUse() async {
+        encryption.before = .off
+        encryption.answer = .failure(.serverFailed(status: 503))
+        let model = model
+
+        await model.load()
+
+        #expect(model.isReady && model.hold == nil)
+    }
+
+    @Test func waitUntilLetIn_ApprovedLater_CarriesOnByItself() async {
+        encryption.answer = .failure(.accountPending)
+        let model = EncryptionModel(
+            encryption: encryption, changes: changes, pause: .zero, recheck: .milliseconds(5), onSignInExpired: {})
+        let waiting = Task { await model.waitUntilLetIn() }
+        while encryption.asked < 3 { await Task.yield() }
+        #expect(model.hold == .waitingForApproval)
+
+        encryption.answer = .success(.off)
+        await waiting.value
+
+        #expect(model.isReady && model.hold == nil && model.message == nil)
+    }
+
+    @Test(arguments: [
+        KeyChangeProgress.State.converting, .signing, .replacing, .cancelling, .on, .off,
+    ])
+    func title_EveryState_HasOne(state: KeyChangeProgress.State) {
+        #expect(!EncryptionModel.title(of: state).isEmpty)
     }
 
     @Test func load_SignInExpired_SignsOut() async {
