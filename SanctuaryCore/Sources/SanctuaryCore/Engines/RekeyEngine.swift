@@ -103,6 +103,15 @@ public struct DefaultRekeyEngine: RekeyEngine {
                     id: file.id, sha256: file.sha256, header: header.header, info: info.header + parts.payload,
                     contentTag: after.mark(original).sha256.hex))
         }
+        for folder in page.folders ?? [] {
+            guard before.hash(folder.info).hex == folder.sha256, (try? before.folderPath(folder.info, key: nil)) != nil,
+                let parts = AgeFormat.split(folder.info), let header = try? moved(parts.header)
+            else {
+                fail(.folder, folder.id)
+                continue
+            }
+            set.folders.append(.init(id: folder.id, sha256: folder.sha256, info: header.header + parts.payload))
+        }
         for thumbnail in page.thumbnails {
             guard let payload = Data(hex: thumbnail.payloadSha256),
                 thumbnail.code == before.thumbnailCode(of: thumbnail.fileId, payloadSha256: payload, old),

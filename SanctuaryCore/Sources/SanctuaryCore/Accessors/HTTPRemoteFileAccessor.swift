@@ -28,6 +28,10 @@ public struct HTTPRemoteFileAccessor: RemoteFileAccessor {
         let folders: [String]
     }
 
+    private struct StoredFoldersBody: Decodable {
+        let folders: [StoredFolder]
+    }
+
     private struct PageBody: Decodable {
         let files: [FileBody]
         let next: UUID?
@@ -171,6 +175,26 @@ public struct HTTPRemoteFileAccessor: RemoteFileAccessor {
         // A server from before folders.
         case 404, 405: return nil
         default: throw Self.error(status, data)
+        }
+    }
+
+    public func storedFolders(on server: URL, accessToken: String) async throws -> [StoredFolder] {
+        let address = server.appending(path: "api/v1/folders")
+        let (data, status) = try await http.data(for: Self.request(address, accessToken))
+        switch status {
+        case 200: return try Self.decode(StoredFoldersBody.self, data).folders
+        // A server from before stored folders.
+        case 404, 405: return []
+        default: throw Self.error(status, data)
+        }
+    }
+
+    public func deleteFolder(id: UUID, on server: URL, accessToken: String) async throws {
+        var request = Self.request(server.appending(path: "api/v1/folders/\(id.uuidString.lowercased())"), accessToken)
+        request.httpMethod = "DELETE"
+        let (data, status) = try await http.data(for: request)
+        guard status == 204 || status == 404 else {
+            throw Self.error(status, data)
         }
     }
 

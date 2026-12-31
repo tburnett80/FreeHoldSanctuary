@@ -97,6 +97,10 @@ final class FakeServer: RemoteFileAccessor {
     let picturesAsked = Shared<[Bool]>([])
     let picturesSent = Shared<[Bool]>([])
     let folderList = Shared<[String]?>(nil)
+    let storedFolderList = Shared<[StoredFolder]>([])
+    let deletedFolders = Shared<[UUID]>([])
+    func storedFolders(on server: URL, accessToken: String) async throws -> [StoredFolder] { storedFolderList.value }
+    func deleteFolder(id: UUID, on server: URL, accessToken: String) async throws { deletedFolders.change { $0.append(id) } }
     let log = ChangeLog()
 
     func changes(list: String?, after: Int64, on server: URL, accessToken: String) async throws -> FileChanges {
@@ -273,9 +277,11 @@ struct PhotoWorld {
             accessTokens: FakeTokens(), checksums: checksums, remoteFiles: server, localFiles: files,
             photos: photos, cache: cache, thumbnails: thumbnails, rule: rule, vaults: vaults, library: library)
     }
+    let documents = FakeDocuments()
     var sharer: DefaultThumbnailEngine {
         DefaultThumbnailEngine(
-            cache: thumbnails, photos: photos, remoteFiles: server, makeSha256: { TestSha256() }, vaults: vaults)
+            cache: thumbnails, photos: photos, remoteFiles: server, makeSha256: { TestSha256() }, vaults: vaults,
+            documents: documents)
     }
     var checksums: DefaultChecksumEngine { DefaultChecksumEngine(files: files, makeSha256: { TestSha256() }) }
 
@@ -1316,9 +1322,17 @@ private struct FullDisk: LocalFileAccessor {
     @Test func restore_HeldBack_FetchesNothing() async throws {
         let world = PhotoWorld()
         world.rule.held.value = true
-        let items = BackedUpItem.grouping([Sample.remoteFile()])
+        let items = BackedUpItem.grouping([Sample.remoteFile(name: "a.heic")])
         await #expect(throws: SanctuaryError.wifiRequired) { try await world.restores.restore(items) { _ in } }
         #expect(world.photos.added.value.isEmpty)
+    }
+}
+
+@Suite struct RestoreOtherFilesTests {
+    @Test func restore_NotAPhotoOrVideo_IsLeftOutAndCounted() async throws {
+        let world = PhotoWorld()
+        let result = try await world.restores.restore(BackedUpItem.grouping([Sample.remoteFile()])) { _ in }
+        #expect(result == RestoreResult(notMedia: 1) && world.photos.added.value.isEmpty)
     }
 }
 

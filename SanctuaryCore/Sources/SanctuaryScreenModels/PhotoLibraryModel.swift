@@ -246,7 +246,7 @@ public final class PhotoLibraryModel {
         presence = try await device.presence(of: all)
         isLimited = photos.access() == .limited
         missing = presence.isKnown
-            ? Dictionary(grouping: all.filter { presence.onDevice[$0.id] == nil }) { $0.month ?? "" } : [:]
+            ? Dictionary(grouping: all.filter { $0.isMedia && presence.onDevice[$0.id] == nil }) { $0.month ?? "" } : [:]
         selection.formIntersection(all.map(\.id))
         refilter()
     }
@@ -430,7 +430,7 @@ public final class PhotoLibraryModel {
         case .all: true
         case .photos: !item.isOnlyVideo
         case .videos: item.isOnlyVideo
-        case .notOnPhone: presence.isKnown && presence.onDevice[item.id] == nil
+        case .notOnPhone: item.isMedia && presence.isKnown && presence.onDevice[item.id] == nil
         }
     }
 
@@ -452,6 +452,11 @@ public final class PhotoLibraryModel {
         }
         if result.failed > 0 {
             parts.append("\(result.failed) could not be restored.")
+        }
+        if result.notMedia > 0 {
+            let was = result.notMedia == 1 ? "is not a photo or video, so it was" : "are not photos or videos, so they were"
+            parts.append(
+                "\(result.notMedia) \(was) not added to Photos. Touch and hold to save or share a copy.")
         }
         return parts.joined(separator: " ")
     }

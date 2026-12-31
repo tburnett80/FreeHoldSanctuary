@@ -1,15 +1,24 @@
+import SanctuaryCore
 import SanctuaryScreenModels
 import SwiftUI
 
-/// Asks where a picked photo or video goes: its month, a folder that is there, or a new one.
+/// Asks what a picked photo or video is called, and where it goes: the top, a folder that is there, or a new one.
 struct FolderChoiceView: View {
     let choice: TransferModel.FolderChoice
-    /// Nil is the month.
-    let upload: (String?) -> Void
+    let upload: (_ name: String, _ folder: String) -> Void
     let cancel: () -> Void
 
-    @State private var selected: String?
+    @State private var name: String
+    @State private var selected: String
     @State private var typed = ""
+
+    init(choice: TransferModel.FolderChoice, upload: @escaping (String, String) -> Void, cancel: @escaping () -> Void) {
+        self.choice = choice
+        self.upload = upload
+        self.cancel = cancel
+        _name = State(initialValue: choice.name)
+        _selected = State(initialValue: choice.folder)
+    }
 
     var body: some View {
         NavigationStack {
@@ -18,12 +27,19 @@ struct FolderChoiceView: View {
                     Text(problem).foregroundStyle(.red)
                 }
                 Section {
-                    row("By month (\(choice.month))", nil)
+                    TextField("Name", text: $name)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                } header: {
+                    Text("Name")
+                }
+                Section {
+                    row(Folders.top)
                     ForEach(choice.folders, id: \.self) { folder in
-                        row(folder, folder)
+                        row(folder)
                     }
                 } header: {
-                    Text(choice.name)
+                    Text("Folder")
                 }
                 Section {
                     TextField("Such as Family/Scans", text: $typed)
@@ -32,7 +48,7 @@ struct FolderChoiceView: View {
                     Text("Or a new folder")
                 }
             }
-            .navigationTitle("Where should it go?")
+            .navigationTitle("Upload")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -40,20 +56,20 @@ struct FolderChoiceView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Upload") {
-                        upload(typed.trimmingCharacters(in: .whitespaces).isEmpty ? selected : typed)
+                        upload(name, typed.trimmingCharacters(in: .whitespaces).isEmpty ? selected : typed)
                     }
                 }
             }
         }
     }
 
-    private func row(_ title: String, _ folder: String?) -> some View {
+    private func row(_ folder: String) -> some View {
         Button {
             selected = folder
             typed = ""
         } label: {
             HStack {
-                Text(title).foregroundStyle(Color.primary)
+                Text(Folders.title(of: folder)).foregroundStyle(Color.primary)
                 Spacer()
                 if typed.isEmpty && selected == folder {
                     Image(systemName: "checkmark")

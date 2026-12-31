@@ -159,6 +159,7 @@ private struct KeyChangeView: View {
                     items(
                         others.files.map { .init(type: .file, id: $0.id, reason: "other key") }
                             + others.records.map { .init(type: .record, id: $0.id, kind: $0.kind, reason: "other key") }
+                            + (others.folders ?? []).map { .init(type: .folder, id: $0.id, reason: "other key") }
                             + others.replaced.map {
                                 .init(type: .replaced, id: $0.entryId, kind: $0.kind, reason: "other key")
                             },
@@ -202,6 +203,7 @@ private struct KeyChangeView: View {
         case .file: "The photo or video is erased from the server. This cannot be undone."
         case .thumbnail: "Only the small picture is erased. The photo or video stays, and gets a new one later."
         case .record, .replaced: "The contact or event is erased from the server. This cannot be undone."
+        case .folder: "Only the folder's name is erased. No file is deleted."
         }
     }
 
@@ -275,6 +277,7 @@ private struct KeyChangeView: View {
             switch (item.type, item.kind) {
             case (.file, _): "Photo or video"
             case (.thumbnail, _): "Thumbnail of a photo"
+            case (.folder, _): "Folder name"
             case (_, .contacts): "Contact"
             default: "Event"
             }

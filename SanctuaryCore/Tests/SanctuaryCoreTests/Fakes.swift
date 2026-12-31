@@ -115,6 +115,10 @@ final class FakeRemoteFiles: RemoteFileAccessor {
     func erase(id: UUID, from server: URL, accessToken: String) async throws {}
     func emptyDeleted(on server: URL, accessToken: String) async throws {}
     func folders(on server: URL, accessToken: String) async throws -> [String]? { nil }
+    let storedFolderList = Shared<[StoredFolder]>([])
+    let deletedFolders = Shared<[UUID]>([])
+    func storedFolders(on server: URL, accessToken: String) async throws -> [StoredFolder] { storedFolderList.value }
+    func deleteFolder(id: UUID, on server: URL, accessToken: String) async throws { deletedFolders.change { $0.append(id) } }
     func deleteThumbnail(of id: UUID, on server: URL, accessToken: String) async throws {  }
     func uploadThumbnail(
         _ picture: SealedRecord, sha256: Data, of id: UUID, on server: URL, accessToken: String, unmeteredOnly: Bool
@@ -170,7 +174,14 @@ final class FakeRule: NetworkRuleEngine {
     func isHeldBack() async -> Bool { held.value }
 }
 
+/// Draws what it is told to, whatever the file holds.
+struct FakeDocuments: DocumentPictureAccessor {
+    let drawn = Shared<Data?>(Data("first page".utf8))
+    func firstPage(of url: URL) -> Data? { drawn.value }
+}
+
 struct NoThumbnails: ThumbnailEngine {
+    func keepPicture(of file: RemoteFile, from original: FileToUpload) {}
     func share(_ file: RemoteFile, ofItem id: String?, to access: Access, unmeteredOnly: Bool) async -> Bool { true }
 }
 

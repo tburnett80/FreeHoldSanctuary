@@ -55,6 +55,17 @@ public struct RemoteFile: Codable, Identifiable, Equatable, Sendable {
     }
 
     public var isVideo: Bool { contentType.hasPrefix("video/") }
+    /// Whether Photos can take it. An unreadable file does not say, and is left to fail where it is used.
+    public var isMedia: Bool {
+        // Some camera formats have no type, so the name counts too.
+        isUnreadable || isVideo || contentType.hasPrefix("image/")
+            || Self.mediaExtensions.contains((name as NSString).pathExtension.lowercased())
+    }
+
+    private static let mediaExtensions: Set = [
+        "heic", "heif", "jpg", "jpeg", "png", "gif", "tif", "tiff", "webp", "bmp", "dng", "raw", "cr2", "cr3", "nef",
+        "arw", "raf", "orf", "rw2", "mov", "mp4", "m4v", "avi", "3gp",
+    ]
 }
 
 public struct RemoteFilePage: Equatable, Sendable {
@@ -73,7 +84,7 @@ public struct RemoteFilePage: Equatable, Sendable {
 public struct FileToUpload: Identifiable, Equatable, Sendable {
     public let id: UUID
     public var url: URL
-    public let name: String
+    public var name: String
     public let contentType: String
     public var takenAt: Date?
     public var groupID: UUID?

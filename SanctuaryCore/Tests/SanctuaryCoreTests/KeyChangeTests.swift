@@ -44,6 +44,15 @@ private struct Stored {
         Vault(identity: identity, previous: previous, crypto: crypto, files: files, makeSha256: { TestSha256() })
     }
 
+    /// A stored folder's name, as the web app writes it.
+    func folderEntry() throws -> ReplacementPage.Folder {
+        var encryptor = try AgeEncryptor(recipient: old.recipient(crypto), crypto: crypto)
+        var info = Data()
+        try encryptor.update(Data(#"{"path":"Family/Scans"}"#.utf8)) { info.append($0) }
+        try encryptor.finish { info.append($0) }
+        return .init(id: recordID, info: info, sha256: info.testSha256.hex)
+    }
+
     /// What the server lists for the swap.
     var page: ReplacementPage {
         let parts = AgeFormat.split(sealedContent)!
@@ -147,6 +156,28 @@ private var engine: DefaultRekeyEngine {
             contentEditedAt: Sample.now, key: newKey, code: record.code, deleteCode: record.deleteCode)
         #expect(try vault.openRecord(kept, .contacts) == Data("{}".utf8))
         #expect(vault.isSignedDelete(kept, .contacts))
+    }
+
+    @Test func move_StoredFolder_IsLockedToTheNewKey() throws {
+        let stored = try Stored()
+        var page = stored.page
+        let entry = try stored.folderEntry()
+        page.folders = [entry]
+        let moved = engine.move(page, from: old, to: new, publicKey: newKey)
+        let folder = try #require(moved.set.folders.first)
+        #expect(folder.id == entry.id && folder.sha256 == entry.sha256 && moved.set.count == 5)
+        #expect(try stored.vault(new).folderPath(folder.info, key: newKey) == "Family/Scans")
+        #expect(throws: (any Error).self) { try stored.vault(old).folderPath(folder.info, key: nil) }
+    }
+
+    @Test func move_StoredFolderNotOfThisKeyOrDamaged_IsLeftAndNamed() throws {
+        let stored = try Stored()
+        var page = stored.page
+        let entry = try stored.folderEntry()
+        page.folders = [.init(id: entry.id, info: entry.info, sha256: "00")]
+        #expect(engine.move(page, from: old, to: new, publicKey: newKey).failed.map(\.type) == [.folder])
+        page.folders = [entry]
+        #expect(engine.move(page, from: new, to: old, publicKey: oldKey).failed.map(\.type).contains(.folder))
     }
 
     @Test func move_WhatDoesNotCheckOut_IsLeftAndNamed() throws {
@@ -371,6 +402,12 @@ private final class FakeChangeServer: KeyChangeAccessor, AccountKeyAccessor {
         #expect(try await manager.advance()?.progress.state == .on)
         #expect(keys.choices.value[Sample.server] == .on(publicKey: newKey))
         #expect(try keys.identity(for: newKey) == new.text)
+    }
+
+    @Test func erase_Folder_RemovesItsStoredNameOnly() async throws {
+        let id = UUID()
+        try await manager.erase(.init(type: .folder, id: id, reason: "corrupt"))
+        #expect(files.deletedFolders.value == [id])
     }
 
     @Test func replaceKey_WithTheSameOrWithoutTheOldKey_IsRefused() async throws {

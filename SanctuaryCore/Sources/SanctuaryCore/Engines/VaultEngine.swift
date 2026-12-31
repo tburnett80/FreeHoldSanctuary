@@ -146,6 +146,12 @@ public struct Vault: Sendable {
         return try JSONDecoder().decode(FileDetails.self, from: decrypt(info, holder))
     }
 
+    /// The path in a stored folder's encrypted details.
+    public func folderPath(_ info: Data, key: String?) throws -> String {
+        guard let holder = holder(of: key) else { throw SanctuaryError.decryptionFailed }
+        return try JSONDecoder().decode(FolderDetails.self, from: decrypt(info, holder)).path
+    }
+
     /// Encrypts a file for sending. The same content always gives the same bytes, so an interrupted upload can be
     /// continued later and is never stored twice.
     public func seal(_ file: FileToUpload, checksum: FileChecksum) throws -> Sealed {

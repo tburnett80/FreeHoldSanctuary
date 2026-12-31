@@ -31,6 +31,8 @@ public struct HTTPKeyChangeAccessor: KeyChangeAccessor {
 
     private struct KeyBody: Encodable {
         let publicKey: String
+        /// This app moves stored folders' names too. The server refuses the change from one that does not say so.
+        let folders = true
     }
 
     private struct ProblemBody: Decodable {

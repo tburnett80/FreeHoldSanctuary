@@ -185,6 +185,69 @@ import Testing
         #expect(try await encrypting.folders() == ["Family"])
     }
 
+    @Test func folders_Encrypting_IncludeStoredOnesThatCanBeRead() async throws {
+        let engine = DefaultLibraryEngine(
+            accessTokens: FakeAccess(), accounts: TestLibrary.account(), remoteFiles: remote, store: store,
+            vaults: FixedVaults(files: local))
+        let encrypting = DefaultBackupManager(
+            accessTokens: FakeAccess(), checksums: DefaultChecksumEngine(files: local) { TestSha256() },
+            remoteFiles: remote, localFiles: local,
+            uploader: DefaultUploadEngine(remoteFiles: remote, localFiles: local), rule: rule, photos: FakePhotos(),
+            uploadIds: DiskUploadIdAccessor(file: ids.url.appending(path: "ids")), thumbnails: NoThumbnails(),
+            cache: DiskChecksumCacheAccessor(file: ids.url.appending(path: "checksums")),
+            vaults: FixedVaults(files: local), library: engine)
+        // One that cannot be read.
+        remote.storedFolderList.value = [StoredFolder(id: UUID(), key: "age1other", info: Data("x".utf8))]
+
+        #expect(try await encrypting.folders() == [])
+    }
+
+    @Test func clash_NamesInTheFolderAnyCase_AreFoundAndNumbered() async throws {
+        var filed = Sample.remoteFile(name: "Report.pdf")
+        filed.folder = "Family"
+        var elsewhere = Sample.remoteFile(name: "report (1).pdf")
+        elsewhere.folder = "/"
+        remote.held.value = [filed, elsewhere]
+
+        let clash = try #require(try await manager.clash(of: ["report.pdf"], inFolder: "Family"))
+        #expect(clash.replaced.map(\.id) == [filed.id] && clash.keepBoth == ["report (1).pdf"])
+        #expect(try await manager.clash(of: ["report.pdf"], inFolder: "/") == nil)
+    }
+
+    @Test func clash_OneFileOfALivePhoto_ReplacesTheWholeItem() async throws {
+        let group = UUID()
+        let files = ["IMG_1.HEIC", "IMG_1.MOV"].map { name in
+            var file = RemoteFile(
+                id: UUID(), name: name, contentType: name.hasSuffix("MOV") ? "video/quicktime" : "image/heic",
+                sizeBytes: 1, sha256: Data(), uploadedAt: Sample.now, groupID: group)
+            file.folder = "/"
+            return file
+        }
+        remote.held.value = files
+
+        let clash = try #require(try await manager.clash(of: ["img_1.heic"], inFolder: "/"))
+        #expect(Set(clash.replaced.map(\.id)) == Set(files.map(\.id)))
+    }
+
+    @Test func copyOfFile_Picked_KeepsItsNameAndTheOriginal() async throws {
+        let original = ids.url.appending(path: "report.pdf")
+        try FileManager.default.createDirectory(at: ids.url, withIntermediateDirectories: true)
+        try Data("pdf".utf8).write(to: original)
+
+        let copy = try await manager.copy(ofFile: original)
+
+        #expect(copy.name == "report.pdf" && copy.takenAt == nil && copy.folder == nil)
+        #expect(copy.url != original && FileManager.default.fileExists(atPath: original.path))
+        #expect(try Data(contentsOf: copy.url) == Data("pdf".utf8))
+    }
+
+    @Test func copyOfFile_NotThere_KeepsNoCopy() async throws {
+        await #expect(throws: SanctuaryError.deviceStorage) {
+            try await manager.copy(ofFile: ids.url.appending(path: "missing"))
+        }
+        #expect(folder.fileCount == 0)
+    }
+
     @Test func upload_Stored_RemovesTheLocalCopy() async throws {
         let file = try picked()
         let stored = try await manager.upload(file) { _ in }
@@ -289,6 +352,8 @@ private final class FailingDownload: RemoteFileAccessor {
         throw SanctuaryError.unreachable
     }
     func folders(on server: URL, accessToken: String) async throws -> [String]? { nil }
+    func storedFolders(on server: URL, accessToken: String) async throws -> [StoredFolder] { [] }
+    func deleteFolder(id: UUID, on server: URL, accessToken: String) async throws {}
     func deleteThumbnail(of id: UUID, on server: URL, accessToken: String) async throws {  }
     func uploadThumbnail(
         _ picture: SealedRecord, sha256: Data, of id: UUID, on server: URL, accessToken: String, unmeteredOnly: Bool

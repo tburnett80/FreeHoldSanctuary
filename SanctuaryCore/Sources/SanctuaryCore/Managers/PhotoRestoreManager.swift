@@ -44,7 +44,9 @@ public struct DefaultPhotoRestoreManager: PhotoRestoreManager {
         var result = RestoreResult()
         for (done, item) in items.enumerated() {
             try Task.checkCancellation()
-            if item.originals.allSatisfy({ onDevice.contains(vault.mark(of: $0)) }) {
+            if !item.originals.allSatisfy(\.isMedia) {
+                result.notMedia += 1
+            } else if item.originals.allSatisfy({ onDevice.contains(vault.mark(of: $0)) }) {
                 result.alreadyOnDevice += 1
             } else {
                 guard await !rule.isHeldBack() else {
