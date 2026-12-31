@@ -9,6 +9,8 @@ struct RootView: View {
             MainView(server: server, setup: setup)
         } else {
             ConnectView(app: setup.app)
+                // Signing out can happen before there are tabs to clean up after.
+                .onAppear { setup.forgetAccountModels() }
         }
     }
 }

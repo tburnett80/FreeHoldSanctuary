@@ -55,6 +55,7 @@ private final class FakeBackupManager: BackupManager {
     nonisolated let discarded = AsyncStream<URL>.makeStream()
 
     func files() async throws -> [RemoteFile] { try stored.get() }
+    func savedFiles() async -> (files: [RemoteFile], asOf: Date)? { nil }
     func upload(_ file: FileToUpload, progress: @escaping @Sendable (Double) -> Void) async throws -> RemoteFile {
         uploaded.append(file.id)
         sentFolders.append(file.folder)
@@ -181,10 +182,13 @@ private final class OnlyAccess: PhotoLibraryAccessor {
 
     private func model(
         access: PhotoAccess = .full, answer: PhotoAccess = .denied,
+        confirm: @escaping @MainActor () async throws -> Void = {},
         onExpired: @escaping @MainActor () -> Void = {}
     ) -> TransferModel {
         backup.library["p"] = [picked]
-        return TransferModel(backup: backup, photos: OnlyAccess(access, answer: answer), onSignInExpired: onExpired) {
+        return TransferModel(
+            backup: backup, photos: OnlyAccess(access, answer: answer), confirm: confirm, onSignInExpired: onExpired
+        ) {
             await Task.yield()
         }
     }
@@ -206,9 +210,15 @@ private final class OnlyAccess: PhotoLibraryAccessor {
         #expect(model.message?.contains("month it was taken") == true)
     }
 
+    @Test func upload_ServerNotYetAsked_SendsNothing() async {
+        let model = model(confirm: { throw SanctuaryError.unreachable })
+        await model.uploadPicked(libraryID: "p")
+        #expect(backup.uploaded.isEmpty && model.message != nil)
+    }
+
     @Test func upload_SignInExpired_GoesBackToSigningIn() async {
         var expired = false
-        let model = model { expired = true }
+        let model = model(onExpired: { expired = true })
         backup.uploadError = .signInExpired
         await model.uploadPicked(libraryID: "p")
         #expect(expired && model.message == nil)

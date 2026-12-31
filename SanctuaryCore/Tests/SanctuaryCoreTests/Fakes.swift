@@ -140,6 +140,16 @@ final class FakeRemoteFiles: RemoteFileAccessor {
 
     func uploadOffset(of id: UUID, on server: URL, accessToken: String) async throws -> Int64 { 0 }
 
+    let log = ChangeLog()
+    /// What the list of changes holds.
+    let held = Shared<[RemoteFile]>([])
+
+    func changes(list: String?, after: Int64, on server: URL, accessToken: String) async throws -> FileChanges {
+        try log.changes(
+            live: held.value.filter { $0.eraseAt == nil }, deleted: held.value.filter { $0.eraseAt != nil },
+            list: list, after: after)
+    }
+
     func list(after: UUID?, on server: URL, accessToken: String) async throws -> RemoteFilePage {
         asked.change { $0.append(after) }
         return pages.value[asked.value.count - 1]

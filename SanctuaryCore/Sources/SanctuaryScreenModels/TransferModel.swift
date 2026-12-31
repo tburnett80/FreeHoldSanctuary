@@ -71,15 +71,19 @@ public final class TransferModel {
     private let photos: any PhotoLibraryAccessor
     private let onSignInExpired: @MainActor () -> Void
     private let pause: @Sendable () async -> Void
+    /// Returns once it is known that sending is right.
+    private let confirm: @MainActor () async throws -> Void
 
     /// - Parameter pause: Waits between two looks at the connection.
     public init(
         backup: any BackupManager, photos: any PhotoLibraryAccessor,
+        confirm: @escaping @MainActor () async throws -> Void = {},
         onSignInExpired: @escaping @MainActor () -> Void,
         pause: @escaping @Sendable () async -> Void = { try? await Task.sleep(for: .seconds(3)) }
     ) {
         self.photos = photos
         self.pause = pause
+        self.confirm = confirm
         self.backup = backup
         self.onSignInExpired = onSignInExpired
     }
@@ -286,6 +290,7 @@ public final class TransferModel {
                     guard upload == .waitingForWiFi(file) else { return false }
                 } while await backup.isHeldBack()
             }
+            try await confirm()
             upload = .sending(file, fraction: 0)
             let stored = try await backup.upload(file) { [weak self] fraction in
                 Task { @MainActor in self?.sent(fraction, of: file) }

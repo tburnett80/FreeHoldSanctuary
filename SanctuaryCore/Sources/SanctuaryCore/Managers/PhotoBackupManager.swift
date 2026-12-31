@@ -38,6 +38,7 @@ public struct DefaultPhotoBackupManager: PhotoBackupManager {
     private let retries: any RetryEngine
     private let sharer: any ThumbnailEngine
     private let vaults: any VaultEngine
+    private let library: any LibraryEngine
 
     public init(
         accessTokens: any AccessTokenEngine, checksums: any ChecksumEngine, remoteFiles: any RemoteFileAccessor,
@@ -45,8 +46,9 @@ public struct DefaultPhotoBackupManager: PhotoBackupManager {
         excluded: any ChecksumCacheAccessor, refused: any ChecksumCacheAccessor,
         thumbnails: any ThumbnailCacheAccessor, network: any NetworkAccessor, retries: any RetryEngine,
         uploader: any UploadEngine, uploadIds: any UploadIdAccessor, sharer: any ThumbnailEngine,
-        vaults: any VaultEngine
+        vaults: any VaultEngine, library: any LibraryEngine
     ) {
+        self.library = library
         self.vaults = vaults
         self.sharer = sharer
         self.accessTokens = accessTokens
@@ -97,9 +99,11 @@ public struct DefaultPhotoBackupManager: PhotoBackupManager {
         }
         let vault = try vaults.current()
         let waiting: @Sendable (Int) -> Void = { report(.waiting(seconds: $0)) }
-        let (live, binned) = try await retries.perform(onWait: waiting) {
-            (try await files(remoteFiles.list), try await files(remoteFiles.listDeleted))
-        }
+        // Nothing is sent unless the list is up to date with the server's.
+        try await retries.perform(onWait: waiting) { _ = try await library.update() }
+        let listed = try await library.shortFiles()
+        let live = listed.filter { $0.deletedAt == nil }
+        let binned = listed.filter { $0.deletedAt != nil }
         let onServer = Dictionary(
             live.map { (vault.mark(of: $0), $0) }, uniquingKeysWith: { _, last in last })
         // What is in Recently deleted is not sent again, which holds after a reinstall too. What this installation
@@ -113,8 +117,8 @@ public struct DefaultPhotoBackupManager: PhotoBackupManager {
             excluded: Set(removed).union(removed.map(vault.mark)).union(deleted).subtracting(onServer.keys),
             binned: Set(binned.map(\.id)), started: try uploadIds.load(), vault: vault)
         let refused = retryRefused ? [:] : try refused.load()
-        let library = try await photos.items()
-        let items = library
+        let onDevice = try await photos.items()
+        let items = onDevice
             .filter { settings.includesVideos || !$0.isVideo }
             // Deleted from the server by the user, so not part of what is to be backed up.
             .filter { item in
@@ -160,7 +164,7 @@ public struct DefaultPhotoBackupManager: PhotoBackupManager {
                 }
             }
         }
-        try await removeUndoneEdits(of: items, among: library, live: live, &known)
+        try await removeUndoneEdits(of: items, among: onDevice, live: live, &known)
         try await shareMissingThumbnails(of: items, settings, known)
         return .finished
     }
@@ -202,7 +206,8 @@ public struct DefaultPhotoBackupManager: PhotoBackupManager {
                 // The original's picture may have been taken while it was edited. Done first, so that a run cut
                 // short does it again.
                 if let picture = await photos.thumbnail(ofItem: item.id) {
-                    thumbnails.save(picture, for: known.vault.mark(checksum))
+                    thumbnails.save(
+                        picture, for: known.vault.mark(checksum), month: ServerDate.month(of: item.takenAt))
                     if stored.hasThumbnail == true {
                         let access = try await accessTokens.access()
                         try await remoteFiles.deleteThumbnail(
@@ -392,6 +397,10 @@ public struct DefaultPhotoBackupManager: PhotoBackupManager {
                 }
                 throw error
             }
+            // So that a run cut short, and the Library, know of it before the next update.
+            if let stored = known[original: checksum] {
+                try? await library.add(stored)
+            }
             if let stored = known[original: checksum], let access = try? await accessTokens.access(),
                 await sharer.share(stored, ofItem: item.id, to: access, unmeteredOnly: settings.wifiOnly)
             {
@@ -411,7 +420,7 @@ public struct DefaultPhotoBackupManager: PhotoBackupManager {
     /// Kept so the item still has a picture once it is gone from the device. It is only a nicety.
     private func keepThumbnail(of item: PhotoItem, as checksum: FileChecksum) async {
         guard thumbnails.load(checksum) == nil, let data = await photos.thumbnail(ofItem: item.id) else { return }
-        thumbnails.save(data, for: checksum)
+        thumbnails.save(data, for: checksum, month: ServerDate.month(of: item.takenAt))
     }
 
     /// Every page of one of the server's lists.

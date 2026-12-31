@@ -37,7 +37,7 @@ public struct DefaultThumbnailEngine: ThumbnailEngine {
         let checksum = vault.mark(of: file)
         var picture = cache.load(checksum)
         if picture == nil, let id, await shows(file, ofItem: id), let made = await photos.thumbnail(ofItem: id) {
-            cache.save(made, for: checksum)
+            cache.save(made, for: checksum, month: file.takenMonth)
             picture = made
         }
         guard let picture else { return true }

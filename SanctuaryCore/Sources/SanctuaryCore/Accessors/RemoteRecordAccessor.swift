@@ -221,6 +221,8 @@ public struct HTTPRemoteRecordAccessor: RemoteRecordAccessor {
         var request = URLRequest(url: address)
         #if canImport(Darwin)
         request.allowsExpensiveNetworkAccess = !unmeteredOnly
+        // Expensive does not cover mobile data when iOS is told to use more of it on 5G.
+        request.allowsCellularAccess = !unmeteredOnly
         #endif
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
         return request

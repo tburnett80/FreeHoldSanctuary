@@ -20,7 +20,14 @@ public final class SyncModel {
     private let manager: any SyncManager
     private let onSignInExpired: @MainActor () -> Void
 
-    public init(kind: SyncKind, manager: any SyncManager, onSignInExpired: @escaping @MainActor () -> Void) {
+    /// Returns once it is known that sending is right.
+    private let confirm: @MainActor () async throws -> Void
+
+    public init(
+        kind: SyncKind, manager: any SyncManager, confirm: @escaping @MainActor () async throws -> Void = {},
+        onSignInExpired: @escaping @MainActor () -> Void
+    ) {
+        self.confirm = confirm
         self.kind = kind
         self.manager = manager
         self.onSignInExpired = onSignInExpired
@@ -42,6 +49,7 @@ public final class SyncModel {
     public func turnOn() async {
         guard let preview else { return }
         await work {
+            try await self.confirm()
             let matches = preview.nearMatches.filter { self.merging.contains($0.id) }
             self.result = try await self.manager.turnOn(merging: matches)
             self.isOn = true
@@ -62,7 +70,10 @@ public final class SyncModel {
 
     public func sync(allowingManyDeletes: Bool = false) async {
         guard isOn else { return }
-        await work { self.result = try await self.manager.sync(allowingManyDeletes: allowingManyDeletes) }
+        await work {
+            try await self.confirm()
+            self.result = try await self.manager.sync(allowingManyDeletes: allowingManyDeletes)
+        }
     }
 
     public func loadDeleted() async {
@@ -71,6 +82,7 @@ public final class SyncModel {
 
     public func restore(_ record: DeletedRecord) async {
         await work {
+            try await self.confirm()
             try await self.manager.restore(record)
             self.deleted.removeAll { $0.id == record.id }
             if self.isOn {

@@ -72,6 +72,8 @@ private final class FakeDevice: PhotoDeviceManager {
         return try plan.value.get()
     }
     func remove(_ plan: RemovalPlan) async throws -> Int { try removes.value.get() }
+    let onScreen = Box<Set<String>>([])
+    func show(months: Set<String>) { onScreen.value = months }
 }
 
 private func entry(_ id: String, _ state: BackupEntry.State) -> BackupEntry {
@@ -91,6 +93,13 @@ private final class FakeConnection: NetworkAccessor {
     func updates() -> AsyncStream<Connection> { stream.stream }
 }
 
+private final class FakeFolding: LibraryFoldingAccessor, @unchecked Sendable {
+    var kept: Set<String>?
+    init(_ kept: Set<String>? = nil) { self.kept = kept }
+    func load() -> Set<String>? { kept }
+    func save(_ folding: Set<String>) { kept = folding }
+}
+
 @MainActor
 private struct Setup {
     let backup = FakePhotoBackup()
@@ -100,11 +109,14 @@ private struct Setup {
     let model: PhotoBackupModel
     let connection = FakeConnection()
 
-    init(on: Bool = false, retryAfter: Duration = .seconds(3600)) {
+    init(
+        on: Bool = false, retryAfter: Duration = .seconds(3600),
+        confirm: @escaping @MainActor () async throws -> Void = {}
+    ) {
         settings = FakeSettings(BackupSettings(isOn: on))
         model = PhotoBackupModel(
             backup: backup, photos: photos, settings: settings, network: connection, retryAfter: retryAfter,
-            now: { Date(timeIntervalSince1970: 50) }
+            now: { Date(timeIntervalSince1970: 50) }, confirm: confirm
         ) { [signedOut] in
             signedOut.value = true
         }
@@ -122,6 +134,27 @@ private func soon(_ isTrue: () -> Bool) async -> Bool {
 
 @MainActor
 struct PhotoBackupModelTests {
+    @Test(arguments: [Connection.metered, Connection.none])
+    func run_NotOnWiFiAndUnreachable_WaitsForWiFi(connection: Connection) async {
+        let setup = Setup(on: true) { throw SanctuaryError.unreachable }
+        let watching = Task { await setup.model.watchConnection() }
+        defer { watching.cancel() }
+        setup.connection.stream.continuation.yield(connection)
+        #expect(await soon { setup.model.isHeldBack })
+        setup.model.appeared()
+        await setup.model.finished()
+        #expect(setup.model.state == .waitingForWiFi && !setup.model.isUnreachable)
+    }
+
+    @Test func run_ServerNotYetAsked_DoesNotStart() async {
+        // Would end as up to date if it ran.
+        let setup = Setup(on: true) { throw SanctuaryError.unreachable }
+        setup.backup.result.value = .success(.finished)
+        setup.model.appeared()
+        await setup.model.finished()
+        #expect(setup.model.state == .stopped && setup.model.isUnreachable && setup.model.lastBackup == nil)
+    }
+
     @Test func watchConnection_WiFiReturns_CarriesOnByItself() async {
         let setup = Setup(on: true)
         setup.backup.result.value = .success(.waitingForWiFi)
@@ -297,18 +330,59 @@ struct PhotoBackupModelTests {
     }
 }
 
-private final class FakeFiles: BackupManager {
+/// A list kept and updated as the real one is, worked out from whole lists of files.
+private final class FakeList: LibraryManager {
     let stored = Box<Result<[RemoteFile], SanctuaryError>>(.success([]))
-    func files() async throws -> [RemoteFile] { try stored.value.get() }
-    func upload(_ file: FileToUpload, progress: @escaping @Sendable (Double) -> Void) async throws -> RemoteFile {
-        throw SanctuaryError.unreachable
+    let saved_ = Box<[RemoteFile]?>(nil)
+    private let held = Box<[RemoteFile]?>(nil)
+    private let revision = Box(0)
+    /// Months read, in order.
+    let read = Box<[String]>([])
+    /// Sent before the update answers.
+    let partway = Box<[RemoteFile]?>(nil)
+
+    private func index(_ files: [RemoteFile], complete: Bool) -> LibraryIndex {
+        var index = LibraryIndex(server: URL(string: "https://freehold.test")!)
+        index.isComplete = complete
+        index.asOf = Date(timeIntervalSince1970: 100)
+        revision.value += 1
+        for (month, files) in Dictionary(grouping: files, by: { $0.takenMonth ?? "" }) {
+            let items = BackedUpItem.grouping(files)
+            var folders: [String: ItemCount] = [:]
+            for item in items {
+                if let folder = item.ownFolder {
+                    folders[folder, default: ItemCount()].all += 1
+                }
+            }
+            index.months[month] = MonthSummary(
+                items: ItemCount(all: items.count, videos: items.count(where: \.isOnlyVideo)), folders: folders,
+                files: files.count, revision: revision.value)
+        }
+        return index
     }
-    func download(_ file: RemoteFile) async throws -> URL { throw SanctuaryError.unreachable }
-    func isHeldBack() async -> Bool { false }
-    func originals(ofItem id: String) async throws -> [FileToUpload] { [] }
-    func existing(_ file: FileToUpload) async throws -> RemoteFile? { nil }
-    func folders() async throws -> [String]? { nil }
-    func discard(_ copy: URL) {}
+
+    func saved() async -> LibraryIndex? {
+        guard let files = saved_.value else { return nil }
+        held.value = files
+        return index(files, complete: true)
+    }
+
+    func update(report: @escaping @Sendable (LibraryProgress) -> Void) async throws -> LibraryIndex {
+        if let files = partway.value {
+            held.value = files
+            report(LibraryProgress(index: index(files, complete: false), expected: 9))
+        }
+        let files = try stored.value.get()
+        held.value = files
+        return index(files, complete: true)
+    }
+
+    func items(inMonth month: String) async throws -> [BackedUpItem] {
+        read.value.append(month)
+        return BackedUpItem.grouping((held.value ?? []).filter { ($0.takenMonth ?? "") == month })
+    }
+
+    func allItems() async throws -> [BackedUpItem] { BackedUpItem.grouping(held.value ?? []) }
 }
 
 private final class FakeRestores: PhotoRestoreManager {
@@ -329,17 +403,104 @@ private func photo(_ month: String?, at time: Double?) -> RemoteFile {
 
 @MainActor
 struct PhotoLibraryModelTests {
-    private let files = FakeFiles()
+    private let files = FakeList()
     private let restores = FakeRestores()
     private let signedOut = Box(false)
     private let backup = FakePhotoBackup()
     private let device = FakeDevice()
     private let photos = FakeLibrary()
 
+    private let folding = FakeFolding(["2026-12", "2026-11", "2025-12", ""])
+
     private func makeModel() -> PhotoLibraryModel {
         PhotoLibraryModel(
-            files: files, restores: restores, backup: backup, device: device, photos: photos
+            library: files, restores: restores, backup: backup, device: device, photos: photos, folding: folding,
+            now: { Date(timeIntervalSince1970: 1_800_000_000) }
         ) { [signedOut] in signedOut.value = true }
+    }
+
+    @Test func load_ServerOutOfReach_ShowsTheSavedListWithItsDateAndNoAlert() async {
+        files.saved_.value = [photo("2026-12", at: 1)]
+        files.stored.value = .failure(.unreachable)
+        let model = makeModel()
+
+        await model.load()
+
+        #expect(model.shown.count == 1 && !model.isCurrent && model.message == nil)
+        #expect(model.asOf == Date(timeIntervalSince1970: 100))
+
+        files.stored.value = .success([])
+        await model.load()
+        #expect(model.isCurrent && model.shown.isEmpty)
+    }
+
+    @Test func load_ServerOutOfReachAndNothingSaved_IsNotCurrent() async {
+        files.stored.value = .failure(.unreachable)
+        let model = makeModel()
+
+        await model.load()
+
+        #expect(!model.isCurrent && model.shown.isEmpty && model.message == nil)
+    }
+
+    @Test func load_FirstTime_OpensOnlyTheNewestMonthAndReadsNoOther() async {
+        files.stored.value = .success([photo("2026-12", at: 3), photo("2026-11", at: 2), photo("2025-12", at: 1)])
+        folding.kept = nil
+        let model = makeModel()
+
+        await model.load()
+
+        #expect(files.read.value == ["2026-12"] && device.onScreen.value == ["2026-12"])
+        #expect(model.shown.map(\.count) == [1, 1, 1] && model.shown.map(\.items.count) == [1, 0, 0])
+        #expect(folding.kept == ["2026-12"])
+    }
+
+    @Test func toggleCollapsed_Month_ReadsItWhenOpenedAndIsRemembered() async {
+        files.saved_.value = [photo("2026-12", at: 2), photo("2026-11", at: 1)]
+        files.stored.value = .failure(.unreachable)
+        folding.kept = ["2026-12"]
+        let model = makeModel()
+        await model.load()
+
+        await model.toggleCollapsed(model.shown[1])
+        #expect(!model.isCollapsed(model.shown[1]) && model.shown[1].items.count == 1)
+        model.toggle(model.shown[1])
+        await model.toggleCollapsed(model.shown[1])
+
+        // Kept while something in it is selected, so the selection can be acted on.
+        #expect(model.shown[1].items.isEmpty && model.selectedCount(in: model.shown[1]) == 1)
+        await model.restoreSelection()
+        #expect(restores.asked.value.count == 1)
+        #expect(makeModel().isCollapsed(model.shown[1]) && folding.kept == ["2026-12"])
+    }
+
+    @Test func toggleCollapsed_Year_LeavesItsMonthsAsTheyWere() async {
+        files.stored.value = .success([photo("2026-12", at: 3), photo("2026-11", at: 2), photo("2025-12", at: 1)])
+        let model = makeModel()
+        await model.load()
+        #expect(model.years.map(\.id) == ["2026", "2025"] && model.years[0].months.count == 2)
+        let year = model.years[0]
+        model.selection = [year.months[0].items[0].id]
+
+        await model.toggleCollapsed(year.months[1])
+        await model.toggleCollapsed(year)
+
+        #expect(makeModel().isCollapsed(year) && !model.isCollapsed(year.months[0]))
+        #expect(year.itemCount == 2 && model.selectedCount(in: year) == 1)
+        #expect(device.onScreen.value == ["2025-12"])
+        // Going to a month opens its year too.
+        await model.expand(year.months[1])
+        #expect(!model.isCollapsed(model.years[0]) && !model.isCollapsed(year.months[1]))
+    }
+
+    @Test func load_FirstReading_ShowsMonthsAsTheyArrive() async {
+        files.partway.value = [photo("2026-12", at: 3)]
+        files.stored.value = .failure(.unreachable)
+        let model = makeModel()
+
+        await model.load()
+
+        #expect(model.shown.map(\.id) == ["2026-12"] && model.reading == nil && !model.isCurrent)
     }
 
     @Test func filter_EachChoice_ShowsOnlyThat() async {
@@ -360,12 +521,13 @@ struct PhotoLibraryModelTests {
         #expect(model.shown.flatMap(\.items).map(\.id) == [clip.id])
         model.filter = .notOnPhone
         #expect(model.shown.flatMap(\.items).map(\.id) == [clip.id])
-        #expect(model.missingFromPhone.map(\.id) == [clip.id])
-        #expect(await model.thumbnail(of: model.months[0].items[0]) == Data("local".utf8))
+        #expect(model.missingCount == 1)
+        model.filter = .all
+        #expect(await model.thumbnail(of: model.shown[0].items[0]) == Data("local".utf8))
 
         await model.restoreMissing()
         #expect(restores.asked.value.map(\.id) == [clip.id])
-        await model.restore(model.months[0])
+        await model.restore(model.shown[0])
         #expect(restores.asked.value.map(\.id) == [still.id])
     }
 
@@ -399,7 +561,7 @@ struct PhotoLibraryModelTests {
         await model.load()
         await model.planRemoval()
         #expect(device.planned.value.isEmpty)
-        model.toggle(model.months[0])
+        model.toggle(model.shown[0])
 
         await model.planRemoval()
         #expect(model.removal == plan && model.message == nil && !model.isBusy)
@@ -446,7 +608,7 @@ struct PhotoLibraryModelTests {
         device.plan.value = .success(plan)
         let model = makeModel()
         await model.load()
-        model.toggle(model.months[0])
+        model.toggle(model.shown[0])
 
         await model.planRemoval()
         #expect(model.removal == nil)
@@ -465,8 +627,8 @@ struct PhotoLibraryModelTests {
 
         await model.load()
 
-        #expect(model.months.map(\.id) == ["2026-12", "2026-11", ""])
-        #expect(model.months[0].items.count == 2)
+        #expect(model.shown.map(\.id) == ["2026-12", "2026-11", ""])
+        #expect(model.shown[0].items.count == 2)
     }
 
     @Test func toggle_Month_SelectsAllThenNone() async {
@@ -474,10 +636,10 @@ struct PhotoLibraryModelTests {
         let model = makeModel()
         await model.load()
 
-        model.selection = [model.months[0].items[0].id]
-        model.toggle(model.months[0])
+        model.selection = [model.shown[0].items[0].id]
+        model.toggle(model.shown[0])
         #expect(model.selection.count == 2)
-        model.toggle(model.months[0])
+        model.toggle(model.shown[0])
         #expect(model.selection.isEmpty)
     }
 
@@ -492,7 +654,7 @@ struct PhotoLibraryModelTests {
         restores.result.value = .success(result)
         let model = makeModel()
         await model.load()
-        model.toggle(model.months[0])
+        model.toggle(model.shown[0])
 
         await model.restoreSelection()
 
@@ -506,13 +668,13 @@ struct PhotoLibraryModelTests {
         backup.removeError.value = error
         let model = makeModel()
         await model.load()
-        let item = model.months[0].items[0]
+        let item = model.shown[0].items[0]
         files.stored.value = .success([])
 
         await model.delete(item)
 
         #expect(backup.removed.value == [item])
-        #expect(model.months.isEmpty)
+        #expect(model.shown.isEmpty)
         #expect((model.message != nil) == (error != nil))
     }
 
@@ -555,14 +717,14 @@ struct PhotoLibraryModelTests {
         restores.result.value = .failure(error)
         let model = makeModel()
         await model.load()
-        model.toggle(model.months[0])
+        model.toggle(model.shown[0])
 
         await model.restoreSelection()
         #expect(model.selection.count == 1)
         #expect(signedOut.value == (error == .signInExpired))
 
-        files.stored.value = .failure(.unreachable)
+        files.stored.value = .failure(.serverFailed(status: 500))
         await model.load()
-        #expect(model.message == errorText(for: SanctuaryError.unreachable))
+        #expect(model.message == errorText(for: SanctuaryError.serverFailed(status: 500)) && !model.isCurrent)
     }
 }

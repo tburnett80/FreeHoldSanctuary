@@ -69,7 +69,10 @@ struct MainView: View {
             syncRecords()
         }
         // Finishes this iPhone's part of turning encryption on or swapping keys, if that was cut short.
-        .task { await encryption.follow() }
+        .task {
+            try? await encryption.confirm()
+            await encryption.follow()
+        }
         // New photos are picked up each time the app comes to the front.
         .onChange(of: scenePhase) { _, phase in
             if phase == .active, encryption.isReady {
@@ -107,7 +110,7 @@ struct MainView: View {
             // Not merely put away by iOS while the app is in the background.
             if setup.app.server == nil {
                 backup.pause()
-                setup.forgetBackupModel()
+                setup.forgetAccountModels()
             }
             UIApplication.shared.isIdleTimerDisabled = false
         }

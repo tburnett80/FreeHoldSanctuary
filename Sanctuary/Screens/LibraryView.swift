@@ -49,7 +49,7 @@ struct LibraryView: View {
             }
             .navigationTitle("Library")
             .navigationBarTitleDisplayMode(.inline)
-            .alert("Restore \(model.missingFromPhone.count) items?", isPresented: $asksToRestoreMissing) {
+            .alert("Restore \(model.missingCount) items?", isPresented: $asksToRestoreMissing) {
                 Button("Restore") {
                     Task { await model.restoreMissing() }
                 }
@@ -63,13 +63,26 @@ struct LibraryView: View {
     private var grid: some View {
         ScrollView {
             LazyVGrid(columns: columns, spacing: 2, pinnedViews: .sectionHeaders) {
-                ForEach(model.shown) { month in
-                    Section {
-                        ForEach(month.items) { item in
-                            cell(item)
+                ForEach(model.years) { year in
+                    // Items with no date have no year to go under.
+                    if !year.id.isEmpty {
+                        Section {
+                        } header: {
+                            header(year)
                         }
-                    } header: {
-                        header(month)
+                    }
+                    if year.id.isEmpty || !model.isCollapsed(year) {
+                        ForEach(year.months) { month in
+                            Section {
+                                if !model.isCollapsed(month) {
+                                    ForEach(month.items) { item in
+                                        cell(item)
+                                    }
+                                }
+                            } header: {
+                                header(month)
+                            }
+                        }
                     }
                 }
             }
@@ -80,6 +93,8 @@ struct LibraryView: View {
             VStack(spacing: 0) {
                 filters
                 shownFolder
+                outOfDate
+                firstReading
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { actions }
@@ -115,7 +130,7 @@ struct LibraryView: View {
                     .pickerStyle(.menu)
                 }
                 Button("Restore everything not on this iPhone") { asksToRestoreMissing = true }
-                    .disabled(model.missingFromPhone.isEmpty || model.isBusy || model.isLoading)
+                    .disabled(model.missingCount == 0 || model.isBusy || model.isLoading || !model.isCurrent)
             }
         }
     }
@@ -223,14 +238,30 @@ struct LibraryView: View {
         }
     }
 
+    /// The whole list is read once, which takes a while for a large library.
+    @ViewBuilder private var firstReading: some View {
+        if let reading = model.reading {
+            ProgressView(value: Double(min(reading.done, reading.of)), total: Double(max(1, reading.of))) {
+                Text("Reading your library: \(reading.done) of \(reading.of) files")
+                    .font(.subheadline)
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+            .background(.bar)
+        }
+    }
+
     /// Year, then month.
     private func jump(_ proxy: ScrollViewProxy) -> some View {
         Menu("Jump to month", systemImage: "calendar") {
-            ForEach(years, id: \.self) { year in
-                Menu(year.isEmpty ? "No date" : year) {
-                    ForEach(model.shown.filter { $0.id.prefix(4) == year }) { month in
+            ForEach(model.years) { year in
+                Menu(year.id.isEmpty ? "No date" : year.id) {
+                    ForEach(year.months) { month in
                         Button(title(of: month.id)) {
-                            proxy.scrollTo(month.id, anchor: .top)
+                            Task {
+                                await model.expand(month)
+                                proxy.scrollTo(month.id, anchor: .top)
+                            }
                         }
                     }
                 }
@@ -238,28 +269,70 @@ struct LibraryView: View {
         }
     }
 
-    private var years: [String] {
-        var years: [String] = []
-        for month in model.shown where years.last != String(month.id.prefix(4)) {
-            years.append(String(month.id.prefix(4)))
+    private func header(_ year: PhotoLibraryModel.Year) -> some View {
+        let isCollapsed = model.isCollapsed(year)
+        return Button {
+            Task { await model.toggleCollapsed(year) }
+        } label: {
+            HStack {
+                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 16)
+                Text(year.id).font(.title2.bold())
+                if isCollapsed {
+                    Text(count(year.itemCount, selected: model.selectedCount(in: year)))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .contentShape(Rectangle())
         }
-        return years
+        .buttonStyle(.plain)
+        .accessibilityHint(isCollapsed ? "Shows this year" : "Hides this year")
+        .padding(.horizontal)
+        .padding(.vertical, 10)
+        .background(.bar)
     }
 
     private func header(_ month: PhotoLibraryModel.Month) -> some View {
-        HStack {
-            Text(title(of: month.id)).font(.headline)
-            Spacer()
-            Button("Select all") { model.toggle(month) }
-            Button("Restore month") {
-                Task { await model.restore(month) }
+        let isCollapsed = model.isCollapsed(month)
+        return HStack {
+            Button {
+                Task { await model.toggleCollapsed(month) }
+            } label: {
+                HStack {
+                    Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 16)
+                    Text(title(of: month.id)).font(.headline)
+                    if isCollapsed {
+                        Text(count(month.count, selected: model.selectedCount(in: month))).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+                .contentShape(Rectangle())
             }
-            .disabled(model.isBusy)
+            .buttonStyle(.plain)
+            .accessibilityHint(isCollapsed ? "Shows this month" : "Hides this month")
+            // Only for what can be seen.
+            if !isCollapsed {
+                Button("Select all") { model.toggle(month) }
+                Button("Restore month") {
+                    Task { await model.restore(month) }
+                }
+                .disabled(model.isBusy || !model.isCurrent)
+            }
         }
         .font(.subheadline)
         .padding(.horizontal)
         .padding(.vertical, 10)
         .background(.bar)
+    }
+
+    private func count(_ total: Int, selected: Int) -> String {
+        let items = total == 1 ? "1 item" : "\(total) items"
+        return selected == 0 ? items : "\(items), \(selected) selected"
     }
 
     private func cell(_ item: BackedUpItem) -> some View {
@@ -276,8 +349,9 @@ struct LibraryView: View {
             Button("Save or share a copy", systemImage: "square.and.arrow.up") {
                 Task { await transfers.save(item) }
             }
-            .disabled(transfers.downloading != nil)
+            .disabled(transfers.downloading != nil || !model.isCurrent)
             Button("Delete from server", systemImage: "trash", role: .destructive) { deleting = item }
+                .disabled(!model.isCurrent)
         }
         // On the item itself, so it points at the right one.
         .confirmationDialog("Delete from the server?", isPresented: asksToDelete(item), titleVisibility: .visible) {
@@ -323,6 +397,7 @@ struct LibraryView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.large)
+                .disabled(!model.isCurrent)
             }
         }
         .padding(
@@ -377,13 +452,36 @@ struct LibraryView: View {
         if model.shown.isEmpty {
             if model.isLoading {
                 ProgressView()
-            } else if model.months.isEmpty {
+            } else if model.hasItems {
+                ContentUnavailableView("Nothing matches", systemImage: "line.3.horizontal.decrease.circle")
+            } else if model.isCurrent {
                 ContentUnavailableView(
                     "Nothing backed up yet", systemImage: "photo.on.rectangle",
                     description: Text("Turn on backup, or tap + to back up one photo or video."))
             } else {
-                ContentUnavailableView("Nothing matches", systemImage: "line.3.horizontal.decrease.circle")
+                ContentUnavailableView(
+                    "The Library could not be loaded", systemImage: "exclamationmark.icloud",
+                    description: Text(
+                        "Once it has loaded, it can be looked through without the server. Pull down to try again."))
             }
+        }
+    }
+
+    /// Above a saved list, while the server has not sent a newer one.
+    @ViewBuilder private var outOfDate: some View {
+        if !model.isCurrent, model.hasItems, let asOf = model.asOf {
+            HStack {
+                if model.isLoading {
+                    ProgressView()
+                } else {
+                    Image(systemName: "exclamationmark.icloud")
+                }
+                Text("As of \(asOf.formatted(date: .abbreviated, time: .shortened))")
+            }
+            .font(.subheadline)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(.bar)
         }
     }
 
@@ -482,7 +580,7 @@ private struct ItemCell: View {
             .accessibilityLabel("\(name)\(isOnPhone ? "" : ", not on this iPhone")")
             .accessibilityAddTraits(isSelected ? .isSelected : [])
             // Again when another version is now the one to show, such as after an edit was undone.
-            .task(id: "\(isOnPhone) \(item.shownVersion)") {
+            .task(id: "\(isOnPhone) \(item.shownVersion) \(model.isCurrent)") {
                 if let data = await model.thumbnail(of: item) {
                     picture = UIImage(data: data)
                 }

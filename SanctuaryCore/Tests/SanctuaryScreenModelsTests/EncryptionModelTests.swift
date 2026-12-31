@@ -7,9 +7,16 @@ import Testing
 private final class FakeEncryption: EncryptionManager, @unchecked Sendable {
     var answer: Result<EncryptionStatus, SanctuaryError> = .success(.undecided)
     var used: [String] = []
+    var before: EncryptionStatus?
+    var asked = 0
     static let key = NewKey(identity: "AGE-SECRET-KEY-1NEW", publicKey: "age1new")
 
-    func status() async throws -> EncryptionStatus { try answer.get() }
+    func status() async throws -> EncryptionStatus {
+        asked += 1
+        await Task.yield()
+        return try answer.get()
+    }
+    func remembered() -> EncryptionStatus? { before }
     func turnOff() async throws { _ = try answer.get() }
     func newKey() throws -> NewKey { Self.key }
     func importKey(_ identity: String) async throws -> EncryptionStatus {
@@ -77,6 +84,54 @@ private func change(_ state: KeyChangeProgress.State, consent: Bool = false) -> 
 
     private var model: EncryptionModel {
         EncryptionModel(encryption: encryption, changes: changes, pause: .zero) { [expired] in expired.isSet = true }
+    }
+
+    @Test func setUpBefore_IsReadyAtOnce_ButNothingMayBeSent() async {
+        encryption.before = .on(publicKey: "age1old")
+        encryption.answer = .failure(.unreachable)
+        let model = model
+        #expect(model.isReady && !model.isChecked)
+
+        await model.load()
+
+        #expect(model.isReady && !model.isChecked && model.message == nil)
+        await #expect(throws: SanctuaryError.unreachable) { try await model.confirm() }
+
+        encryption.answer = .success(.on(publicKey: "age1old"))
+        await #expect(throws: Never.self) { try await model.confirm() }
+        #expect(model.isChecked)
+    }
+
+    @Test func confirm_AskedTogether_AsksTheServerOnce() async throws {
+        encryption.before = .off
+        encryption.answer = .success(.off)
+        let model = model
+
+        async let first: Void = model.confirm()
+        async let second: Void = model.confirm()
+        _ = try await (first, second)
+
+        #expect(encryption.asked == 1)
+    }
+
+    @Test func confirm_KeyNeededSince_Refuses() async {
+        encryption.before = .off
+        encryption.answer = .success(.needsKey)
+        let model = model
+
+        await #expect(throws: SanctuaryError.encryptionNotSetUp) { try await model.confirm() }
+
+        #expect(!model.isReady)
+    }
+
+    @Test func load_NoLongerLetIn_ShowsTheScreenThatSaysSo() async {
+        encryption.before = .off
+        encryption.answer = .failure(.accountRemoved)
+        let model = model
+
+        await model.load()
+
+        #expect(!model.isReady && model.isRefused && model.message != nil)
     }
 
     @Test func swapCancelledWhileMoving_ShowsNoErrorAndCarriesOn() async {

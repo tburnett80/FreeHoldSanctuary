@@ -6,6 +6,8 @@ public protocol PhotoDeviceManager: Sendable {
     /// A small picture of an item: one kept earlier, one made on the device, or the one the server has. Nil when there
     /// is none to be had.
     func thumbnail(of item: BackedUpItem, onDeviceAs id: String?) async -> Data?
+    /// Says which months are open, so their pictures are kept.
+    func show(months: Set<String>)
     /// Reads the originals of these items again and asks the server what it holds now. Removes nothing.
     func planRemoval(of items: [BackedUpItem]) async throws -> RemovalPlan
     /// Removes what the plan says, leaving out anything that no longer holds. Returns how many were removed.
@@ -22,12 +24,15 @@ public struct DefaultPhotoDeviceManager: PhotoDeviceManager {
     private let thumbnails: any ThumbnailCacheAccessor
     private let rule: any NetworkRuleEngine
     private let vaults: any VaultEngine
+    private let library: any LibraryEngine
 
     public init(
         accessTokens: any AccessTokenEngine, checksums: any ChecksumEngine, remoteFiles: any RemoteFileAccessor,
         localFiles: any LocalFileAccessor, photos: any PhotoLibraryAccessor, cache: any ChecksumCacheAccessor,
-        thumbnails: any ThumbnailCacheAccessor, rule: any NetworkRuleEngine, vaults: any VaultEngine
+        thumbnails: any ThumbnailCacheAccessor, rule: any NetworkRuleEngine, vaults: any VaultEngine,
+        library: any LibraryEngine
     ) {
+        self.library = library
         self.vaults = vaults
         self.rule = rule
         self.accessTokens = accessTokens
@@ -93,11 +98,15 @@ public struct DefaultPhotoDeviceManager: PhotoDeviceManager {
                 picture = stored.flatMap { try? vault.openThumbnail($0, of: file) }
             }
             if let picture {
-                thumbnails.save(picture, for: checksum)
+                thumbnails.save(picture, for: checksum, month: item.month)
                 return picture
             }
         }
         return nil
+    }
+
+    public func show(months: Set<String>) {
+        thumbnails.show(months)
     }
 
     public func planRemoval(of items: [BackedUpItem]) async throws -> RemovalPlan {
@@ -160,7 +169,7 @@ public struct DefaultPhotoDeviceManager: PhotoDeviceManager {
             guard thumbnails.load(first) == nil,
                 let picture = await photos.thumbnail(ofItem: candidate.id)
             else { continue }
-            thumbnails.save(picture, for: first)
+            thumbnails.save(picture, for: first, month: ServerDate.month(of: now[candidate.id]?.takenAt))
         }
         try await photos.remove(ids: still.map(\.id))
         return still.count
@@ -173,17 +182,10 @@ public struct DefaultPhotoDeviceManager: PhotoDeviceManager {
         return try await checksums.checksum(of: copy)
     }
 
-    /// What the server lists now. What is in Recently deleted is not in that list.
+    /// What the server holds now. What is in Recently deleted does not count.
     private func checksumsOnServer() async throws -> Set<FileChecksum> {
         let vault = try vaults.current()
-        var present: Set<FileChecksum> = []
-        var after: UUID?
-        repeat {
-            let access = try await accessTokens.access()
-            let page = try await remoteFiles.list(after: after, on: access.server, accessToken: access.accessToken)
-            present.formUnion(page.files.filter { $0.eraseAt == nil }.map(vault.reveal).map(vault.mark(of:)))
-            after = page.files.isEmpty ? nil : page.next
-        } while after != nil
-        return present
+        try await library.update()
+        return Set(try await library.shortFiles().filter { $0.deletedAt == nil }.map(vault.mark(of:)))
     }
 }

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SanctuaryCore
 import Security
@@ -21,6 +22,21 @@ struct KeychainKeyAccessor: KeyAccessor {
         }
         try write(data, "choice|\(server.absoluteString)")
     }
+
+    /// The key the list of files on the device is encrypted with, made the first time it is asked for.
+    func listKey() throws -> Data {
+        // Two readers at once must not each make one.
+        try Self.listKeyLock.withLock {
+            if let key = try read("list") {
+                return key
+            }
+            let key = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+            try write(key, "list")
+            return key
+        }
+    }
+
+    private static let listKeyLock = NSLock()
 
     func forget(_ server: URL) throws {
         let status = SecItemDelete(item("choice|\(server.absoluteString)") as CFDictionary)

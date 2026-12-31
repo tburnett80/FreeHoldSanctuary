@@ -291,7 +291,11 @@ public struct BackedUpItem: Identifiable, Equatable, Sendable {
                         ($0.editOf == nil ? 0 : 1, $0.isVideo ? 1 : 0) < ($1.editOf == nil ? 0 : 1, $1.isVideo ? 1 : 0)
                     })
             }
-            .sorted { ($0.takenAt ?? .distantPast, $0.id.uuidString) > ($1.takenAt ?? .distantPast, $1.id.uuidString) }
+            // The ID only settles a tie, and is only then turned into text, which is slow for thousands.
+            .sorted {
+                let (first, second) = ($0.takenAt ?? .distantPast, $1.takenAt ?? .distantPast)
+                return first != second ? first > second : $0.id.uuidString > $1.id.uuidString
+            }
     }
 
     /// The files that are not the edited version of another one here. One whose original is gone counts as one.
@@ -311,6 +315,12 @@ public struct BackedUpItem: Identifiable, Equatable, Sendable {
     }
 
     public var takenAt: Date? { files.first?.takenAt }
+    public var isOnlyVideo: Bool { files.allSatisfy(\.isVideo) }
+    /// The folder the user put it in, when that is not the one of its month.
+    public var ownFolder: String? {
+        let dated = month.map { $0.replacingOccurrences(of: "-", with: "/") } ?? "Undated"
+        return files.first?.folder.flatMap { $0 == dated ? nil : $0 }
+    }
     /// Such as "2026-12", where the photo was taken. Nil when that is not known.
     public var month: String? { files.first?.takenMonth }
     /// The first time any part of it is erased. Nil unless it is in Recently deleted.

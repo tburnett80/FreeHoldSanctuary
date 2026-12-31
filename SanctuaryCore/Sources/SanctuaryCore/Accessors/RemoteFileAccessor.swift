@@ -13,6 +13,8 @@ public protocol RemoteFileAccessor: Sendable {
     /// How much of an upload the server has. Zero when there is nothing, or when it cannot continue uploads.
     func uploadOffset(of id: UUID, on server: URL, accessToken: String) async throws -> Int64
     func list(after: UUID?, on server: URL, accessToken: String) async throws -> RemoteFilePage
+    /// What changed after a change number, deleted files included. No list and zero ask for everything.
+    func changes(list: String?, after: Int64, on server: URL, accessToken: String) async throws -> FileChanges
     /// The folders that hold files. Nil from a server without folders.
     func folders(on server: URL, accessToken: String) async throws -> [String]?
     /// Keeps a small picture of a stored file, replacing any there is.

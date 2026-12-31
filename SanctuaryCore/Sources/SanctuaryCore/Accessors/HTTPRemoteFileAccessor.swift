@@ -15,6 +15,7 @@ public struct HTTPRemoteFileAccessor: RemoteFileAccessor {
         let takenAt: String?
         let groupId: UUID?
         let eraseAt: String?
+        let deletedAt: String?
         let hasThumbnail: Bool?
         let folder: String?
         let contentTag: String?
@@ -30,6 +31,30 @@ public struct HTTPRemoteFileAccessor: RemoteFileAccessor {
     private struct PageBody: Decodable {
         let files: [FileBody]
         let next: UUID?
+    }
+
+    private struct ChangesBody: Decodable {
+        let list: String
+        let files: [ChangeBody]
+        let next: Int64
+        let more: Bool
+        let liveCount: Int
+    }
+
+    /// An erased file is only its ID.
+    private struct ChangeBody: Decodable {
+        let change: FileChange
+
+        private enum Keys: String, CodingKey { case id, erased }
+
+        init(from decoder: any Decoder) throws {
+            let keys = try decoder.container(keyedBy: Keys.self)
+            if try keys.decodeIfPresent(Bool.self, forKey: .erased) == true {
+                change = .erased(try keys.decode(UUID.self, forKey: .id))
+            } else {
+                change = .file(try HTTPRemoteFileAccessor.file(from: FileBody(from: decoder)))
+            }
+        }
     }
 
     private struct ProblemBody: Decodable {
@@ -89,6 +114,8 @@ public struct HTTPRemoteFileAccessor: RemoteFileAccessor {
         }
         #if canImport(Darwin)
         request.allowsExpensiveNetworkAccess = !file.unmeteredOnly
+        // Expensive does not cover mobile data when iOS is told to use more of it on 5G.
+        request.allowsCellularAccess = !file.unmeteredOnly
         #endif
 
         let (data, status) = try await http.upload(file.url, for: request, progress: progress)
@@ -112,6 +139,28 @@ public struct HTTPRemoteFileAccessor: RemoteFileAccessor {
 
     public func list(after: UUID?, on server: URL, accessToken: String) async throws -> RemoteFilePage {
         try await page(server.appending(path: "api/v1/files"), after: after, accessToken: accessToken)
+    }
+
+    public func changes(list: String?, after: Int64, on server: URL, accessToken: String) async throws
+        -> FileChanges
+    {
+        var query = [URLQueryItem(name: "after", value: String(after)), URLQueryItem(name: "limit", value: "500")]
+        if let list {
+            query.insert(URLQueryItem(name: "list", value: list), at: 0)
+        }
+        var request = Self.request(
+            server.appending(path: "api/v1/files/changes").appending(queryItems: query), accessToken)
+        request.timeoutInterval = 15
+        let (data, status) = try await http.data(for: request)
+        // A server without this takes "changes" for a file's ID.
+        guard status != 404, status != 405 else { throw SanctuaryError.serverOutOfDate }
+        guard status == 200 else {
+            throw Self.error(status, data)
+        }
+        let body = try Self.decode(ChangesBody.self, data)
+        return FileChanges(
+            list: body.list, changes: body.files.map(\.change), next: body.next, more: body.more,
+            liveCount: body.liveCount)
     }
 
     public func folders(on server: URL, accessToken: String) async throws -> [String]? {
@@ -140,6 +189,8 @@ public struct HTTPRemoteFileAccessor: RemoteFileAccessor {
         request.httpBody = picture.content
         #if canImport(Darwin)
         request.allowsExpensiveNetworkAccess = !unmeteredOnly
+        // Expensive does not cover mobile data when iOS is told to use more of it on 5G.
+        request.allowsCellularAccess = !unmeteredOnly
         #endif
         let (data, status) = try await http.data(for: request)
         guard status == 204 else {
@@ -153,6 +204,8 @@ public struct HTTPRemoteFileAccessor: RemoteFileAccessor {
         var request = Self.request(Self.address(of: id, on: server).appending(path: "thumbnail"), accessToken)
         #if canImport(Darwin)
         request.allowsExpensiveNetworkAccess = !unmeteredOnly
+        // Expensive does not cover mobile data when iOS is told to use more of it on 5G.
+        request.allowsCellularAccess = !unmeteredOnly
         #endif
         let (data, status, headers) = try await http.data(for: request, reading: ["FreeHold-Key", "FreeHold-Code"])
         switch status {
@@ -193,6 +246,8 @@ public struct HTTPRemoteFileAccessor: RemoteFileAccessor {
         var request = Self.request(Self.address(of: id, on: server), accessToken)
         #if canImport(Darwin)
         request.allowsExpensiveNetworkAccess = !unmeteredOnly
+        // Expensive does not cover mobile data when iOS is told to use more of it on 5G.
+        request.allowsCellularAccess = !unmeteredOnly
         #endif
         let status = try await http.download(for: request, to: destination)
         guard status == 200 else {
@@ -262,12 +317,14 @@ public struct HTTPRemoteFileAccessor: RemoteFileAccessor {
         file.key = body.key
         file.info = body.info
         file.editOf = body.editOf
+        file.deletedAt = body.deletedAt.flatMap(ServerDate.parse)
         return file
     }
 
     private static func error(_ status: Int, _ body: Data) -> SanctuaryError {
         let problem = try? JSONDecoder().decode(ProblemBody.self, from: body)
         return switch (status, problem?.code) {
+        case (_, "list_reset"): .listReset
         case (_, "approval_pending"): .accountPending
         case (_, "encryption_required"): .encryptionRequired
         case (_, "wrong_key"): .wrongKey

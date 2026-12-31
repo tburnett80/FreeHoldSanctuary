@@ -49,6 +49,10 @@ public func errorText(for error: any Error) -> String? {
         "The server no longer has this file."
     case .serverFailed(let status):
         "The server has a problem (\(status)). Try again later."
+    case .serverOutOfDate:
+        "The server needs to be updated to work with this version of the app."
+    case .listReset:
+        "The server's list of files changed. Try again."
     case .deviceStorage:
         "The file could not be read or saved on this device. Check that there is enough free space."
     case .photoAccessDenied:

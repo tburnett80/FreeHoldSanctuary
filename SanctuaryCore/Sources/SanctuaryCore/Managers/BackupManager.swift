@@ -1,8 +1,6 @@
 import Foundation
 
 public protocol BackupManager: Sendable {
-    /// The user's files on the server, newest first.
-    func files() async throws -> [RemoteFile]
     /// Whether "Wi-Fi only" keeps files from being sent or fetched just now.
     func isHeldBack() async -> Bool
     /// Local copies of an item's originals, as automatic backup would send them: same content, names, date and group.
@@ -32,14 +30,17 @@ public struct DefaultBackupManager: BackupManager {
     private let uploadIds: any UploadIdAccessor
     private let thumbnails: any ThumbnailEngine
     private let cache: any ChecksumCacheAccessor
+    private let library: any LibraryEngine
     private let vaults: any VaultEngine
 
     public init(
         accessTokens: any AccessTokenEngine, checksums: any ChecksumEngine, remoteFiles: any RemoteFileAccessor,
         localFiles: any LocalFileAccessor, uploader: any UploadEngine, rule: any NetworkRuleEngine,
         photos: any PhotoLibraryAccessor, uploadIds: any UploadIdAccessor,
-        thumbnails: any ThumbnailEngine, cache: any ChecksumCacheAccessor, vaults: any VaultEngine
+        thumbnails: any ThumbnailEngine, cache: any ChecksumCacheAccessor, vaults: any VaultEngine,
+        library: any LibraryEngine
     ) {
+        self.library = library
         self.vaults = vaults
         self.cache = cache
         self.thumbnails = thumbnails
@@ -53,31 +54,14 @@ public struct DefaultBackupManager: BackupManager {
         self.localFiles = localFiles
     }
 
-    public func files() async throws -> [RemoteFile] {
-        try await all(remoteFiles.list)
-    }
-
-    /// Every page of one of the server's lists, newest first.
-    private func all(_ list: (UUID?, URL, String) async throws -> RemoteFilePage) async throws -> [RemoteFile] {
-        let access = try await accessTokens.access()
-        var files: [RemoteFile] = []
-        var after: UUID?
-        repeat {
-            let page = try await list(after, access.server, access.accessToken)
-            let vault = try? vaults.current()
-            files += page.files.map { vault?.reveal($0) ?? $0 }
-            // An empty page cannot lead anywhere, so never ask for another after it.
-            after = page.files.isEmpty ? nil : page.next
-        } while after != nil
-        return files.reversed()
-    }
-
     public func isHeldBack() async -> Bool { await rule.isHeldBack() }
 
     public func folders() async throws -> [String]? {
         // The server does not know the folders of encrypted files.
         if (try? vaults.current())?.isEncrypting == true {
-            return Set(try await files().compactMap(\.folder)).sorted()
+            try await library.update()
+            let live = try await library.shortFiles().filter { $0.deletedAt == nil }
+            return Set(live.compactMap(\.folder)).sorted()
         }
         let access = try await accessTokens.access()
         return try await remoteFiles.folders(on: access.server, accessToken: access.accessToken)
@@ -115,12 +99,20 @@ public struct DefaultBackupManager: BackupManager {
         let checksum = try await checksums.checksum(of: file.url)
         let vault = try vaults.current()
         let mark = vault.mark(checksum)
-        func same(_ stored: RemoteFile) -> Bool { vault.mark(of: stored) == mark }
-        if let stored = try await files().first(where: same) {
+        try await library.update()
+        let same = try await library.shortFiles().filter { vault.mark(of: $0) == mark }
+        // One that is there counts before one in Recently deleted.
+        if let stored = same.first(where: { $0.deletedAt == nil }) {
             remember(checksum, of: file)
-            return stored
+            return try await whole(stored)
         }
-        return try await all(remoteFiles.listDeleted).first(where: same)
+        guard let deleted = same.first else { return nil }
+        return try await whole(deleted)
+    }
+
+    /// With everything about it, which downloading and showing it take.
+    private func whole(_ short: RemoteFile) async throws -> RemoteFile {
+        try await library.files(inMonth: short.takenMonth ?? "").first { $0.id == short.id } ?? short
     }
 
     public func upload(_ file: FileToUpload, progress: @escaping @Sendable (Double) -> Void) async throws
@@ -157,6 +149,8 @@ public struct DefaultBackupManager: BackupManager {
         localFiles.remove(file.url)
         remember(checksum, of: file)
         await thumbnails.share(stored, ofItem: file.libraryID, to: access, unmeteredOnly: sending.unmeteredOnly)
+        // The next update brings it anyway.
+        try? await library.add(stored)
         return (try? vaults.current())?.reveal(stored) ?? stored
     }
 

@@ -9,26 +9,46 @@ public final class PhotoLibraryModel {
     public struct Month: Identifiable, Equatable, Sendable {
         /// Such as "2026-12". Empty for items with no date.
         public let id: String
+        /// As filtered. Empty while the month is closed, and until it has been read.
         public let items: [BackedUpItem]
+        /// How many there are as filtered, known without opening it.
+        public let count: Int
+    }
+
+    public struct Year: Identifiable, Equatable, Sendable {
+        /// Such as "2026". Empty for items with no date.
+        public let id: String
+        public let months: [Month]
+
+        public var itemCount: Int { months.reduce(0) { $0 + $1.count } }
     }
 
     public enum Filter: CaseIterable, Sendable {
         case all, photos, videos, notOnPhone
     }
 
-    /// Every month, newest first, whatever the filter.
-    public private(set) var months: [Month] = []
-    /// The months as filtered. Worked out when something changes, not each time the screen is drawn.
+    /// The months as filtered, newest first. Worked out when something changes, not each time the screen is drawn.
     public private(set) var shown: [Month] = []
+    public var years: [Year] {
+        Dictionary(grouping: shown) { String($0.id.prefix(4)) }
+            .map { Year(id: $0.key, months: $0.value) }
+            .sorted { $0.id > $1.id }
+    }
     public var filter = Filter.all {
         didSet { refilter() }
     }
+    /// Whether there is anything, whatever the filter.
+    public var hasItems: Bool { index?.months.values.contains { $0.items.all > 0 } == true }
     /// The folders of the user's own that hold something.
     public private(set) var folders: [String] = []
     /// Only what is in this folder is shown. Nil shows everything.
     public var folder: String? {
         didSet { refilter() }
     }
+    /// How far the first reading of the whole list is, in files. Nil once it has been read.
+    public private(set) var reading: (done: Int, of: Int)?
+    /// Items on the server that are not on this device.
+    public var missingCount: Int { missing.values.reduce(0) { $0 + $1.count } }
     /// Not known until the device has been looked at, which takes a while with many photos.
     public private(set) var presence = DevicePresence(isKnown: false)
     /// Whether only the photos the user picked can be seen, so others look as if they were not on the phone.
@@ -46,57 +66,183 @@ public final class PhotoLibraryModel {
     public var removal: RemovalPlan?
     public var selection: Set<UUID> = []
     public var message: String?
+    /// The months opened, and the years closed.
+    public private(set) var folding: Set<String>
+    /// Whether the last load brought the list up to date. Until it has, the list shown is a saved one.
+    public private(set) var isCurrent = false
+    /// When the list shown was last up to date.
+    public private(set) var asOf: Date?
 
-    private let files: any BackupManager
+    private var index: LibraryIndex?
+    /// The items of the months read, each as of the revision it had.
+    private var loaded: [String: (revision: Int, items: [BackedUpItem])] = [:]
+    /// By month, what is not on the device, with no names.
+    private var missing: [String: [BackedUpItem]] = [:]
+    private var hasFolding: Bool
+    private let foldings: any LibraryFoldingAccessor
+    private let library: any LibraryManager
     private let restores: any PhotoRestoreManager
     private let backup: any PhotoBackupManager
     private let device: any PhotoDeviceManager
     private let photos: any PhotoLibraryAccessor
+    private let now: @Sendable () -> Date
     private let onSignInExpired: @MainActor () -> Void
 
     public init(
-        files: any BackupManager, restores: any PhotoRestoreManager, backup: any PhotoBackupManager,
-        device: any PhotoDeviceManager, photos: any PhotoLibraryAccessor,
-        onSignInExpired: @escaping @MainActor () -> Void
+        library: any LibraryManager, restores: any PhotoRestoreManager, backup: any PhotoBackupManager,
+        device: any PhotoDeviceManager, photos: any PhotoLibraryAccessor, folding: any LibraryFoldingAccessor,
+        now: @escaping @Sendable () -> Date = { Date() }, onSignInExpired: @escaping @MainActor () -> Void
     ) {
-        self.files = files
+        foldings = folding
+        let kept = folding.load()
+        hasFolding = kept != nil
+        self.folding = kept ?? []
+        self.library = library
         self.restores = restores
         self.backup = backup
         self.device = device
         self.photos = photos
+        self.now = now
         self.onSignInExpired = onSignInExpired
     }
 
     public var isRestoring: Bool { restored != nil }
     public var isBusy: Bool { isRestoring || isRemoving }
-    public var missingFromPhone: [BackedUpItem] {
-        months.flatMap(\.items).filter { presence.onDevice[$0.id] == nil }
-    }
     private var selected: [BackedUpItem] {
-        months.flatMap(\.items).filter { selection.contains($0.id) }
+        loaded.values.flatMap(\.items).filter { selection.contains($0.id) }.sorted {
+            ($0.takenAt ?? .distantPast) > ($1.takenAt ?? .distantPast)
+        }
+    }
+
+    public func isCollapsed(_ month: Month) -> Bool { !folding.contains(month.id) }
+    public func isCollapsed(_ year: Year) -> Bool { folding.contains(Self.key(year.id)) }
+
+    public func toggleCollapsed(_ month: Month) async {
+        await fold(month.id)
+    }
+
+    public func toggleCollapsed(_ year: Year) async {
+        await fold(Self.key(year.id))
+    }
+
+    /// Opens a month, and the year it is in.
+    public func expand(_ month: Month) async {
+        folding.insert(month.id)
+        folding.remove(Self.key(String(month.id.prefix(4))))
+        foldings.save(folding)
+        await readOpenMonths()
+    }
+
+    private func fold(_ key: String) async {
+        folding.formSymmetricDifference([key])
+        foldings.save(folding)
+        await readOpenMonths()
+    }
+
+    /// Kept apart from the months, as items with no date have an empty month and year.
+    private static func key(_ year: String) -> String { "year " + year }
+
+    public func selectedCount(in year: Year) -> Int {
+        year.months.reduce(0) { $0 + selectedCount(in: $1) }
+    }
+
+    public func selectedCount(in month: Month) -> Int {
+        loaded[month.id]?.items.count { selection.contains($0.id) } ?? 0
     }
 
     public func load() async {
         isLoading = true
         defer { isLoading = false }
         do {
-            let items = BackedUpItem.grouping(try await files.files())
-            months = Dictionary(grouping: items) { $0.month ?? "" }
-                .map { Month(id: $0.key, items: $0.value) }
-                .sorted { $0.id > $1.id }
-            selection.formIntersection(items.map(\.id))
-            folders = Set(items.compactMap(Self.ownFolder)).sorted()
-            if let folder, !folders.contains(folder) {
-                self.folder = nil
+            // What was listed last is shown at once, as the server can take long to answer, or never does.
+            if index == nil, let saved = await library.saved() {
+                await show(saved)
             }
-            // Shown before the device is looked at, so there is something to see meanwhile.
-            refilter()
-            presence = try await device.presence(of: items)
-            isLimited = photos.access() == .limited
-            refilter()
+            let (progress, send) = AsyncStream.makeStream(of: LibraryProgress.self)
+            let updating = Task { [library] in
+                defer { send.finish() }
+                return try await library.update { send.yield($0) }
+            }
+            // With a list already there, the device can be looked at while the server is asked.
+            if !isCurrent, index != nil {
+                try await lookAtDevice()
+            }
+            try await withTaskCancellationHandler {
+                for await step in progress {
+                    reading = step.index.isComplete ? nil : (step.index.files, step.expected)
+                    await show(step.index)
+                }
+                let updated = try await updating.value
+                isCurrent = true
+                reading = nil
+                await show(updated)
+            } onCancel: {
+                updating.cancel()
+            }
+            try await lookAtDevice()
         } catch {
-            show(error)
+            isCurrent = false
+            reading = nil
+            // The screen says so itself when the server is out of reach.
+            if error as? SanctuaryError != .unreachable { self.show(error) }
         }
+    }
+
+    private func show(_ index: LibraryIndex) async {
+        self.index = index
+        asOf = index.asOf
+        folders = Set(index.months.values.flatMap(\.folders.keys)).sorted()
+        if let folder, !folders.contains(folder) {
+            self.folder = nil
+        }
+        openFirstMonth(index)
+        loaded = loaded.filter { index.months[$0.key] != nil }
+        await readOpenMonths()
+    }
+
+    /// The first time, this month is open, or the newest there is.
+    private func openFirstMonth(_ index: LibraryIndex) {
+        // Not until it is known what there is.
+        guard !hasFolding, index.isComplete || !index.months.isEmpty else { return }
+        let parts = Calendar(identifier: .gregorian).dateComponents([.year, .month], from: now())
+        let current = String(format: "%04d-%02d", parts.year ?? 0, parts.month ?? 0)
+        guard let month = index.months[current] != nil ? current : index.months.keys.max() else { return }
+        folding.insert(month)
+        foldings.save(folding)
+        hasFolding = true
+    }
+
+    /// Reads what has been opened or has changed, and lets go of what has been closed.
+    private func readOpenMonths() async {
+        refilter()
+        guard let index else { return }
+        let open = Set(index.months.keys.filter(isOpen))
+        device.show(months: open)
+        // A closed month with something selected is kept, so the selection can still be acted on.
+        loaded = loaded.filter { open.contains($0.key) || $0.value.items.contains { selection.contains($0.id) } }
+        for month in open.union(loaded.keys).sorted(by: >) {
+            guard let revision = index.months[month]?.revision, loaded[month]?.revision != revision else { continue }
+            do {
+                loaded[month] = (revision, try await library.items(inMonth: month))
+            } catch {
+                show(error)
+            }
+            refilter()
+        }
+    }
+
+    private func isOpen(_ month: String) -> Bool {
+        folding.contains(month) && !folding.contains(Self.key(String(month.prefix(4))))
+    }
+
+    private func lookAtDevice() async throws {
+        let all = try await library.allItems()
+        presence = try await device.presence(of: all)
+        isLimited = photos.access() == .limited
+        missing = presence.isKnown
+            ? Dictionary(grouping: all.filter { presence.onDevice[$0.id] == nil }) { $0.month ?? "" } : [:]
+        selection.formIntersection(all.map(\.id))
+        refilter()
     }
 
     public func thumbnail(of item: BackedUpItem) async -> Data? {
@@ -122,7 +268,16 @@ public final class PhotoLibraryModel {
     }
 
     public func restoreMissing() async {
-        await restore(missingFromPhone)
+        var items: [BackedUpItem] = []
+        do {
+            for month in missing.keys.sorted(by: >) {
+                let wanted = Set(missing[month, default: []].map(\.id))
+                items += try await library.items(inMonth: month).filter { wanted.contains($0.id) }
+            }
+        } catch {
+            return show(error)
+        }
+        await restore(items)
     }
 
     private func restore(_ items: [BackedUpItem]) async {
@@ -254,24 +409,33 @@ public final class PhotoLibraryModel {
     }
 
     private func refilter() {
-        shown = months.compactMap { month in
-            let items = month.items.filter { item in
-                if let folder, Self.ownFolder(item) != folder { return false }
-                return switch filter {
-                case .all: true
-                case .photos: !item.files.allSatisfy(\.isVideo)
-                case .videos: item.files.allSatisfy(\.isVideo)
-                case .notOnPhone: presence.isKnown && presence.onDevice[item.id] == nil
-                }
-            }
-            return items.isEmpty ? nil : Month(id: month.id, items: items)
+        let months = index?.months ?? [:]
+        shown = months.keys.sorted(by: >).compactMap { id in
+            let count = count(inMonth: id, months[id]!)
+            guard count > 0 else { return nil }
+            let items = isOpen(id) ? (loaded[id]?.items ?? []).filter(matches) : []
+            return Month(id: id, items: items, count: count)
         }
     }
 
-    /// The folder of an item the user put somewhere else than its month.
-    private static func ownFolder(_ item: BackedUpItem) -> String? {
-        let month = item.month.map { $0.replacingOccurrences(of: "-", with: "/") } ?? "Undated"
-        return item.files.first?.folder.flatMap { $0 == month ? nil : $0 }
+    private func matches(_ item: BackedUpItem) -> Bool {
+        if let folder, item.ownFolder != folder { return false }
+        return switch filter {
+        case .all: true
+        case .photos: !item.isOnlyVideo
+        case .videos: item.isOnlyVideo
+        case .notOnPhone: presence.isKnown && presence.onDevice[item.id] == nil
+        }
+    }
+
+    private func count(inMonth id: String, _ summary: MonthSummary) -> Int {
+        let items = folder.map { summary.folders[$0] ?? ItemCount() } ?? summary.items
+        return switch filter {
+        case .all: items.all
+        case .photos: items.all - items.videos
+        case .videos: items.videos
+        case .notOnPhone: missing[id, default: []].count(where: matches)
+        }
     }
 
     private static func summary(_ result: RestoreResult) -> String {

@@ -27,6 +27,10 @@ public enum SanctuaryError: Error, Equatable, Sendable {
     /// The downloaded content is not what was uploaded.
     case downloadDamaged
     case fileNotFound
+    /// The list of files kept on the device no longer fits the server's, so it is read again.
+    case listReset
+    /// The server is from before something the app needs.
+    case serverOutOfDate
     /// "Wi-Fi only" is on, and the connection there is now may cost money.
     case wifiRequired
     case serverFailed(status: Int)

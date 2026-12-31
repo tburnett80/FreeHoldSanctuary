@@ -25,13 +25,16 @@ public struct DefaultAccountManager: AccountManager {
     private let keys: any KeyAccessor
     private let syncStates: any SyncStateAccessor
     private let setup: any SetupAccessor
+    private let library: any LibraryStoreAccessor
 
     public init(
         accounts: any AccountAccessor, servers: any ServerConnectionAccessor,
         providers: any IdentityProviderAccessor, page: any SignInPageAccessor, addresses: any ServerAddressEngine,
         authorization: any AuthorizationEngine, accessTokens: any AccessTokenEngine,
-        keys: any KeyAccessor, syncStates: any SyncStateAccessor, setup: any SetupAccessor
+        keys: any KeyAccessor, syncStates: any SyncStateAccessor, setup: any SetupAccessor,
+        library: any LibraryStoreAccessor
     ) {
+        self.library = library
         self.setup = setup
         self.syncStates = syncStates
         self.keys = keys
@@ -84,6 +87,7 @@ public struct DefaultAccountManager: AccountManager {
             || previous?.tokens.identity != tokens.identity
         {
             try syncStates.removeAll()
+            library.remove()
             try keys.forget(connection.server)
             // Not when the same user signs in again after a sign-in ran out.
             setup.setPending(true)
@@ -99,6 +103,7 @@ public struct DefaultAccountManager: AccountManager {
         setup.setPending(false)
         // What was synced belongs to this account. Without this the next one would be told of deletes.
         try? syncStates.removeAll()
+        library.remove()
         // The next person to sign in settles encryption anew. The private key stays for when this one returns.
         if let server = account?.connection.server {
             try keys.forget(server)

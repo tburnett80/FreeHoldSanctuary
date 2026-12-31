@@ -70,4 +70,8 @@ Check these by hand after changing the app target. For sync, with made-up contac
 16. Sign in on a new installation: Setup counts three steps, and closing the app returns to the step left. Sign out and in again: Setup again.
 17. Back up a photo, edit it in Photos, back up, revert it and back up: the Library shows the original, and the edit is in Recently deleted.
 18. With "Wi-Fi only" on, turn Wi-Fi off during a backup and on again: it says it waits for Wi-Fi at once and carries on by itself.
-19. With limited photo access, add a photo that is not allowed with "+": it asks, and uploads nothing until the photo is chosen. Cancel once. Add it again after it was backed up: one copy, under its original name.
+19. Set up, with "Wi-Fi only" on: turn Wi-Fi off, close the app and open it. The tabs show at once and Backup says it waits for Wi-Fi. Repeat in airplane mode, and on 5G with "Allow More Data on 5G" on.
+20. With limited photo access, add a photo that is not allowed with "+": it asks, and uploads nothing until the photo is chosen. Cancel once. Add it again after it was backed up: one copy, under its original name.
+21. Open Library, then close the app, turn on airplane mode and open it again: the list shows at once with its date, restore and delete are unavailable, and the months and years that were open or closed still are. Turn airplane mode off and pull down: the date goes.
+22. Against a server with many files, sign in and open Library: a count shows while the list is first read and months appear. Only the newest month is open. Close the app during the read and open it again: it carries on.
+23. Delete and recover an item from another device, pull down in Library, and check that the month and its count follow.

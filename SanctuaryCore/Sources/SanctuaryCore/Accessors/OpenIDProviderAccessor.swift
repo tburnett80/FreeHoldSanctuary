@@ -32,7 +32,10 @@ public struct OpenIDProviderAccessor: IdentityProviderAccessor {
 
     public func provider(at authority: URL) async throws -> IdentityProvider {
         let page = authority.appending(path: ".well-known/openid-configuration")
-        let (data, status) = try await http.data(for: URLRequest(url: page))
+        var request = URLRequest(url: page)
+        // Asked for before a token is renewed, so an unreachable provider must not hold the app long.
+        request.timeoutInterval = 15
+        let (data, status) = try await http.data(for: request)
         guard status == 200,
             let found = try? JSONDecoder().decode(Discovery.self, from: data),
             // Required by the standard, so one provider cannot pose as another.
