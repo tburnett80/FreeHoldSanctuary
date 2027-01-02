@@ -34,6 +34,25 @@ The phone and the server's computer must be on the same network. This uses plain
 
 Only debug builds, which is what Run makes, accept HTTP, and only to local addresses. Release builds always need HTTPS.
 
+## Publish to TestFlight
+
+The TestFlight workflow (`.github/workflows/testflight.yml`) builds, signs and uploads the app after every merge to `main`. It can also be started by hand: **Actions**, **TestFlight**, **Run workflow**. It never runs for a pull request.
+
+Once, in App Store Connect, under **Users and Access**, **Integrations**, **App Store Connect API**, **Team Keys**: generate a key with the **Admin** role, which signing in the cloud needs, and download its `.p8` file. Apple offers it once.
+
+Then in this repository on GitHub, under **Settings**, **Environments**, make an environment called `testflight`, allow only the `main` branch to deploy to it, and add:
+
+| Kind | Name | Value |
+|---|---|---|
+| Secret | `ASC_KEY_P8` | the whole text of the `.p8` file |
+| Secret | `ASC_KEY_ID` | the key's ID |
+| Secret | `ASC_ISSUER_ID` | the issuer ID shown above the list of keys |
+| Variable | `APPLE_TEAM_ID` | the Team ID, under Membership details on developer.apple.com |
+
+Release builds accept only HTTPS, so testers need a server with a certificate their phone trusts.
+
+The app declares that it uses only exempt encryption (`ITSAppUsesNonExemptEncryption`). It includes its own copy of the standard scrypt algorithm, so Apple asks for a French encryption declaration before the app is on the App Store in France.
+
 ## Develop
 
 - `./scripts/test.sh` tests everything that does not need a Mac. It only needs Docker.

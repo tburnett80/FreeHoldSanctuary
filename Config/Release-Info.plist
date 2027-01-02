@@ -3,6 +3,9 @@
 <plist version="1.0">
 <!-- What the build settings cannot say. Debug builds have the same in Debug-Info.plist, and a local network exception. -->
 <dict>
+	<!-- Only standard encryption: HTTPS, and the age format. See the README before selling in France. -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
 		<string>io.github.tburnett80.FreeHoldSanctuary.refresh</string>

@@ -15,7 +15,7 @@ It cannot compile the app target, or test the views, Keychain, sign-in sheet or 
 
 ## CI
 
-GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request and push to `main`: the package tests and a simulator build of the app on macOS, and `./scripts/test.sh --unit`, with the coverage gate, on Linux. No integration tests, signing or publishing.
+GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request and push to `main`: the package tests and a simulator build of the app on macOS, and `./scripts/test.sh --unit`, with the coverage gate, on Linux. No integration tests, signing or publishing. A second workflow, `testflight.yml`, signs and uploads `main` to TestFlight; see the README.
 
 ## Integration tests
 
